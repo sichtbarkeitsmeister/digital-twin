@@ -596,6 +596,8 @@ export type ContentCrawlImportResult = {
 export type ContentPipelineInfo = {
   model: string;
   check_model: string;
+  /** The Analyse, its Faktenauszug and the Aktualitätsprüfung's web research. */
+  analyse_model: string;
   source: Record<ContentModelTier, ContentModelSource>;
 };
 

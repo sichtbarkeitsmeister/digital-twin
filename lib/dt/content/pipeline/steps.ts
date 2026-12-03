@@ -23,7 +23,10 @@ export type ContentStepDefinition = {
   step: number;
   key: ContentStepKey;
   name: string;
-  /** Which model tier (see model-config.ts) the step uses; ignored for the xAI step. */
+  /**
+   * Which model tier (see model-config.ts) the step uses; ignored for the xAI step. The Analyse
+   * has its own (`analyse`, falls back to `write`), its Faktenauszug runs on it too.
+   */
   tier: ContentModelTier;
   /** Steps that rewrite the whole text; their output replaces the page HTML. */
   writesText: boolean;
@@ -43,7 +46,7 @@ export type ContentStepDefinition = {
  * the Aktualitätsprüfung). What the editor chooses per page is stored by `key` instead.
  */
 export const CONTENT_STEPS: readonly ContentStepDefinition[] = [
-  { step: 1, key: "analyse", name: "Analyse", tier: "write", writesText: false, provider: "anthropic" },
+  { step: 1, key: "analyse", name: "Analyse", tier: "analyse", writesText: false, provider: "anthropic" },
   { step: 2, key: "seo", name: "SEO", tier: "write", writesText: true, provider: "anthropic" },
   { step: 3, key: "faktencheck", name: "Faktencheck", tier: "check", writesText: false, provider: "anthropic" },
   { step: 4, key: "geo", name: "GEO", tier: "write", writesText: true, provider: "anthropic" },

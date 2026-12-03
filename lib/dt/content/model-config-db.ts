@@ -22,5 +22,6 @@ export async function loadContentModelConfig(service: SupabaseClient): Promise<C
   return resolveContentModels({
     write: byKey.get(CONTENT_MODEL_SETTING_KEYS.write) ?? null,
     check: byKey.get(CONTENT_MODEL_SETTING_KEYS.check) ?? null,
+    analyse: byKey.get(CONTENT_MODEL_SETTING_KEYS.analyse) ?? null,
   });
 }

@@ -21,6 +21,7 @@ export async function GET(req: Request) {
       pipeline: {
         model: models.write[0] ?? "",
         check_model: models.check[0] ?? "",
+        analyse_model: models.analyse[0] ?? "",
         source: models.source,
       },
       settings: settingsRow

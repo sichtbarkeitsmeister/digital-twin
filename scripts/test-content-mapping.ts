@@ -53,10 +53,12 @@ import { describeAnbieterSources, describeSeiten, readinessFromLocal } from "../
 import {
   CONTENT_API_KEY_ENV,
   CONTENT_MODEL_ENV,
+  CONTENT_MODEL_SETTING_KEYS,
   DEFAULT_CONTENT_MODEL,
   resolveContentApiKey,
   resolveContentModels,
 } from "../lib/dt/content/model-config";
+import { loadContentModelConfig } from "../lib/dt/content/model-config-db";
 import { normalizeFindings, normalizeQuestions } from "../lib/dt/content/pipeline/prompts";
 import {
   CONTENT_STEP_ENDABNAHME,
@@ -1129,18 +1131,77 @@ const defaults = resolveContentModels({}, {});
 assert.equal(defaults.write[0], DEFAULT_CONTENT_MODEL);
 assert.deepEqual(defaults.write, ["claude-sonnet-5-5", "claude-sonnet-4-6", "claude-sonnet-4-20250514"], "Sonnet 5.5 by default, the older models only as fallbacks");
 assert.deepEqual(defaults.check, defaults.write, "check tier follows write tier unless set");
-assert.deepEqual(defaults.source, { write: "default", check: "default" });
+assert.deepEqual(defaults.analyse, defaults.write, "analyse tier follows write tier unless set");
+assert.deepEqual(defaults.source, { write: "default", check: "default", analyse: "default" });
 const fromEnv = resolveContentModels({}, { [CONTENT_MODEL_ENV.write]: " claude-opus-4-6 ", [CONTENT_MODEL_ENV.check]: "claude-haiku-4-5" });
 assert.equal(fromEnv.write[0], "claude-opus-4-6");
 assert.equal(fromEnv.check[0], "claude-haiku-4-5");
-assert.deepEqual(fromEnv.source, { write: "env", check: "env" });
+assert.deepEqual(fromEnv.analyse, fromEnv.write, "analyse takes the write model from env");
+assert.deepEqual(fromEnv.source, { write: "env", check: "env", analyse: "env" });
 assert.ok(fromEnv.write.includes(DEFAULT_CONTENT_MODEL), "default stays as fallback");
 const fromDb = resolveContentModels({ write: "claude-sonnet-4-6", check: null }, { [CONTENT_MODEL_ENV.write]: "claude-opus-4-6" });
 assert.equal(fromDb.write[0], "claude-sonnet-4-6", "app_settings beats env");
 assert.equal(fromDb.check[0], "claude-sonnet-4-6");
-assert.deepEqual(fromDb.source, { write: "app_settings", check: "app_settings" });
+assert.deepEqual(fromDb.analyse, fromDb.write);
+assert.deepEqual(fromDb.source, { write: "app_settings", check: "app_settings", analyse: "app_settings" });
 assert.equal(new Set(fromDb.write).size, fromDb.write.length, "no duplicate candidates");
 assert.deepEqual(fromDb.write, ["claude-sonnet-4-6", "claude-sonnet-5-5", "claude-sonnet-4-20250514"], "a chosen model goes first, the default follows as fallback");
+
+// The Analyse's own tier: app_settings over env over the write model.
+async function runAnalyseModel() {
+  const env = { [CONTENT_MODEL_ENV.write]: "claude-sonnet-4-6", [CONTENT_MODEL_ENV.analyse]: " claude-opus-4-6 " };
+  const analyseFromDb = resolveContentModels({ write: "claude-sonnet-5-5", analyse: "claude-opus-5-5" }, env);
+  assert.deepEqual(analyseFromDb.analyse, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-4-6", "claude-sonnet-4-20250514"], "app_settings first, the fallbacks after it");
+  assert.equal(analyseFromDb.source.analyse, "app_settings");
+  assert.deepEqual(analyseFromDb.write, ["claude-sonnet-5-5", "claude-sonnet-4-6", "claude-sonnet-4-20250514"], "the write tier is untouched");
+  assert.deepEqual(analyseFromDb.check, analyseFromDb.write, "and so is the check tier");
+
+  const analyseFromEnv = resolveContentModels({ write: "claude-sonnet-5-5", analyse: "  " }, env);
+  assert.equal(analyseFromEnv.analyse[0], "claude-opus-4-6", "a blank app_settings value falls through to env");
+  assert.equal(analyseFromEnv.source.analyse, "env");
+  assert.equal(analyseFromEnv.write[0], "claude-sonnet-5-5");
+
+  const analyseFromWrite = resolveContentModels({ write: "claude-sonnet-4-6", analyse: null }, { [CONTENT_MODEL_ENV.analyse]: "" });
+  assert.deepEqual(analyseFromWrite.analyse, analyseFromWrite.write, "nothing set: the Analyse runs on the write model");
+  assert.equal(analyseFromWrite.source.analyse, "app_settings", "and reports where the write model came from");
+
+  const writeFromEnv = resolveContentModels({}, { [CONTENT_MODEL_ENV.write]: "claude-sonnet-4-6" });
+  assert.deepEqual(writeFromEnv.analyse, writeFromEnv.write);
+  assert.equal(writeFromEnv.source.analyse, "env");
+
+  // The third app_settings key is read; without it every tier is what it was.
+  const settingsDb = (rows: Array<{ key: string; value: string }>) =>
+    ({
+      from: (table: string) => ({
+        select: () => ({
+          in: async (_column: string, keys: string[]) => {
+            assert.equal(table, "app_settings");
+            assert.deepEqual([...keys].sort(), Object.values(CONTENT_MODEL_SETTING_KEYS).sort());
+            return { data: rows.filter((r) => keys.includes(r.key)), error: null };
+          },
+        }),
+      }),
+    }) as unknown as Parameters<typeof loadContentModelConfig>[0];
+  const withAnalyse = await loadContentModelConfig(
+    settingsDb([
+      { key: "content_model", value: "claude-sonnet-5-5" },
+      { key: "content_analyse_model", value: "claude-opus-5-5" },
+    ]),
+  );
+  assert.equal(withAnalyse.analyse[0], "claude-opus-5-5");
+  assert.equal(withAnalyse.source.analyse, "app_settings");
+  assert.equal(withAnalyse.write[0], "claude-sonnet-5-5");
+  assert.equal(withAnalyse.check[0], "claude-sonnet-5-5");
+  const withoutAnalyse = await loadContentModelConfig(settingsDb([{ key: "content_model", value: "claude-sonnet-5-5" }]));
+  assert.deepEqual(withoutAnalyse.analyse, withoutAnalyse.write, "no content_analyse_model: the Analyse runs on content_model");
+  assert.equal(CONTENT_STEPS.find((s) => s.key === "analyse")?.tier, "analyse");
+  assert.deepEqual(
+    CONTENT_STEPS.filter((s) => s.key !== "analyse").map((s) => s.tier),
+    ["write", "check", "write", "write", "write", "write", "check", "write", "check"],
+    "every other step keeps its tier",
+  );
+  console.log("analyse model: ok");
+}
 
 assert.deepEqual([priceForModel("claude-sonnet-4-6").inputUsd, priceForModel("claude-haiku-4-5-20251001").inputUsd, priceForModel("claude-opus-4-1").inputUsd, priceForModel("claude-opus-4-6").inputUsd, priceForModel(null).inputUsd], [3, 1, 15, 5, 3]);
 assert.equal(estimateCostEur("claude-sonnet-4-6", { inputTokens: 1_000_000, outputTokens: 0 }, 1), 3);
@@ -1312,6 +1373,7 @@ runStoredPages()
   .then(() => console.log("verbesserung store: ok"))
   .then(() => runApproveAndEdit())
   .then(() => console.log("freigeben and edit: ok"))
+  .then(() => runAnalyseModel())
   .then(() => console.log("OK: content tests passed"))
   .catch((error) => {
     console.error(error);

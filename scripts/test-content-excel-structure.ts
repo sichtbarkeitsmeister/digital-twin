@@ -652,7 +652,7 @@ console.log("verbesserung plan: ok");
 assert.deepEqual(
   CONTENT_STEPS.map((s) => [s.step, s.name, s.tier, s.writesText, s.provider]),
   [
-    [1, "Analyse", "write", false, "anthropic"],
+    [1, "Analyse", "analyse", false, "anthropic"],
     [2, "SEO", "write", true, "anthropic"],
     [3, "Faktencheck", "check", false, "anthropic"],
     [4, "GEO", "write", true, "anthropic"],
