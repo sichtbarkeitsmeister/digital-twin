@@ -663,7 +663,7 @@ export function pageBlock(context: ContentPipelineContext): string {
     page.user_questions.length > 0
       ? `Nutzerfragen ${standalone ? "aus dem Briefing (zählen wie Spalte H: echte Google-Fragen" : "aus Spalte H (echte Google-Fragen"}, haben Vorrang vor erfundenen Fragen):\n${list(page.user_questions)}`
       : "",
-    page.ki_prompt ? `KI-Prompt der Redaktion für diese Seite (stehende Anweisung):\n${clip(page.ki_prompt, 2_000)}` : "",
+    page.ki_prompt ? `Vorgaben der Redaktion für diese Seite (Inhalte und Anweisungen, verbindlich):\n${clip(page.ki_prompt, 2_000)}` : "",
     page.internal_link_targets.length > 0
       ? page.internal_link_targets_derived
         ? `Erlaubte interne Linkziele (aus der Seitenliste der Website abgeleitet, das Beste zuerst; nur diese, als Marker [LINK: Seitenname]; setze nur Links, die inhaltlich passen, und keine zu Seiten, die dasselbe Thema behandeln wie diese): ${page.internal_link_targets.join(" · ")}`
@@ -1064,7 +1064,7 @@ fanout_questions: mindestens 8 Fragen, die eine vollständige Antwort auf main_q
       page.user_questions.length > 0
         ? `Die Nutzerfragen ${standalone ? "aus dem Briefing" : "aus Spalte H"} sind echte Google-Fragen: alle übernehmen, Wortlaut beibehalten, source „Spalte H“. Weitere Fragen ergänzen mit source „Recherche“, „Avatar“ oder „Anbieterfakten“.`
         : "source je Frage: „Recherche“ (aus der Suchlogik), „Avatar“ (aus seinen Sorgen) oder „Anbieterfakten“ (aus dem, was der Anbieter beantworten kann)."
-    } theme: das Unterthema in 1–3 Wörtern. Markiere mit theme, welche Fragen in den Fragen-Abschnitt gehören (theme beginnt mit ‚FAQ:‘) und welche im Fließtext beantwortet werden sollen. Höchstens ${CONTENT_FAQ_MAX} Fragen für den Fragen-Abschnitt.
+    } theme: das Unterthema in 1–3 Wörtern. Markiere mit theme, welche Fragen in den Fragen-Abschnitt gehören (theme beginnt mit ‚FAQ:‘) und welche im Fließtext beantwortet werden sollen. Höchstens ${CONTENT_FAQ_MAX} Fragen für den Fragen-Abschnitt. Stehen in den Vorgaben der Redaktion „Inhalte für die Seite“, ist jeder Punkt Pflicht: Er wird eine fanout_question oder ein usable_fact; fehlt der Beleg, kommt er in missing_facts.
 deferred_questions: Fragen, die eine andere Seite der Website besser beantwortet (keine Kannibalisierung) – link_to ist der Name dieser Seite (nur erlaubte Linkziele oder Seiten aus der Website-Liste), short_answer_hint sagt, wie diese Seite in einem Satz darauf verweist.
 dropped_questions: Fragen, die hier nicht hingehören, mit reason.
 hormozi: Alle Bausteine gelten für das Thema DIESER Seite, nicht für das Unternehmen allgemein. traumziel (was der Avatar bei genau dieser Leistung wirklich will), hauptschmerz (das Problem, das genau diese Seite löst), groesste_huerde (was ihn bei dieser Leistung vom Auftrag abhält), einwaende (die 2–4 wichtigsten Einwände gegen genau diese Leistung, in seiner Reihenfolge), moeglicher_beweis (nur belegte Beweise aus den Anbieterfakten; sonst „kein belegter Beweis“), gewuenschter_cta (passend zu conversion_goal und den Kontaktwegen aus den Fakten). Quellen in dieser Reihenfolge: Faktenauszug dieser Seite, Nutzerfragen, Seitenname, Keywords und KI-Prompt der Seite, dann die übrigen Anbieterfakten. Der Avatar bestimmt Blickwinkel, Sprache und Entscheidungsverhalten, nicht das Thema. Sein allgemeines Hauptproblem nimmst du nur, wenn diese Seite genau davon handelt. Nichts erfinden.

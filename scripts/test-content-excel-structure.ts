@@ -232,6 +232,47 @@ assert.ok(!steiner.pages[5]!.internal_link_targets.includes("Kontakt"), "pages t
 assert.deepEqual(summariseBriefing(steiner.pages), { pages: 9, keywords: 5, questions: 4, h1_options: 2, skipped: 2 });
 console.log("briefing layout: ok");
 
+// „Inhalte für die Seite“: bullet points of what belongs on the page, read only under their header
+// and stored in ki_prompt next to (before) the KI-Prompt; a sheet without the column imports as before.
+const inhalteSheet = (header: string[], ...rows: string[][]) =>
+  parseContentStructureSheet([["URL", "Startseite", "Ebene 1", "Ebene 2", ...header], ...rows]).pages;
+const PRIVAT_URL = "https://steiner-umzuege.de/privatumzug/";
+const INHALTE_CELL = "- Festpreis nach Besichtigung\n- Kartons inklusive\n- Halteverbotszone";
+
+const onlyInhalte = inhalteSheet(["Keywords", "Inhalte für die Seite"], [PRIVAT_URL, "", "Privatumzug", "", "Privatumzug (590)", INHALTE_CELL]);
+assert.equal(onlyInhalte[0]!.ki_prompt, `Inhalte für die Seite:\n${INHALTE_CELL}`, "only the Inhalte column: ki_prompt carries them under their label");
+assert.equal(onlyInhalte[0]!.keywords?.main.text, "Privatumzug", "the Inhalte column takes no other column's place");
+
+const bothColumns = inhalteSheet(
+  ["Inhalte für die Seite", "KI-Prompt"],
+  [PRIVAT_URL, "", "Privatumzug", "", INHALTE_CELL, "Bitte den Festpreis betonen."],
+  ["https://steiner-umzuege.de/firmenumzug/", "", "Firmenumzug", "", "", "Ruhig und sachlich."],
+  ["https://steiner-umzuege.de/lagerung/", "", "Lagerung", "", "- Beheizte Lagerräume", ""],
+  ["https://steiner-umzuege.de/montage/", "", "Montage", "", "", ""],
+);
+assert.deepEqual(
+  bothColumns.map((p) => p.ki_prompt),
+  [
+    `Inhalte für die Seite:\n${INHALTE_CELL}\n\nAnweisung:\nBitte den Festpreis betonen.`,
+    "Ruhig und sachlich.",
+    "Inhalte für die Seite:\n- Beheizte Lagerräume",
+    null,
+  ],
+  "both columns: Inhalte first, then the KI-Prompt as Anweisung; a row with only one of them keeps that one",
+);
+
+const neither = inhalteSheet(["Keywords", "Nutzerfragen"], [PRIVAT_URL, "", "Privatumzug", "", "Privatumzug (590)", "Was kostet ein Privatumzug?"]);
+assert.equal(neither[0]!.ki_prompt, null, "neither column: no ki_prompt");
+assert.deepEqual(neither[0]!.user_questions, ["Was kostet ein Privatumzug?"]);
+
+const upperCase = inhalteSheet(["INHALTE", "Ki-Prompt"], [PRIVAT_URL, "", "Privatumzug", "", INHALTE_CELL, "Bitte den Festpreis betonen."]);
+assert.equal(upperCase[0]!.ki_prompt, `Inhalte für die Seite:\n${INHALTE_CELL}\n\nAnweisung:\nBitte den Festpreis betonen.`, "„INHALTE“ in capitals is the same header");
+for (const header of ["Seiteninhalte", "Inhalt der Seite", "Inhalte  für die\nSeite"]) {
+  assert.equal(inhalteSheet([header], [PRIVAT_URL, "", "Privatumzug", "", "- Kartons"])[0]!.ki_prompt, "Inhalte für die Seite:\n- Kartons", `header „${header}“`);
+}
+assert.equal(steiner.pages[1]!.ki_prompt, "Bitte den Festpreis betonen.", "a sheet with only the KI-Prompt column imports exactly as before");
+console.log("inhalte für die seite: ok");
+
 // The same pages as the SEO parser's tree: SEO → Struktur shows what Texte works with, and
 // a later sync from that outline lands on the same slugs.
 const tree = parseWebsiteStructure(briefingToStructureText(steiner.pages));
@@ -676,7 +717,11 @@ assert.match(analyse.system, /schreibst die Seite NICHT/);
 assert.match(analyse.user, /Hauptkeyword aus der Excel \(gesetzt, nicht ersetzen\): Privatumzug \(590\/Monat\)/);
 assert.match(analyse.user, /Nutzerfragen aus Spalte H/);
 assert.match(analyse.user, /Wer packt die Kisten\?/);
-assert.match(analyse.user, /KI-Prompt der Redaktion/);
+assert.match(analyse.user, /Vorgaben der Redaktion für diese Seite \(Inhalte und Anweisungen, verbindlich\):\nBitte den Festpreis betonen\./);
+assert.doesNotMatch(analyse.user, /KI-Prompt der Redaktion/);
+assert.match(analyse.system, /Stehen in den Vorgaben der Redaktion „Inhalte für die Seite“, ist jeder Punkt Pflicht: Er wird eine fanout_question oder ein usable_fact; fehlt der Beleg, kommt er in missing_facts\./);
+const inhalteAnalyse = contentStepSpec(1, context({ ki_prompt: bothColumns[0]!.ki_prompt }));
+assert.match(inhalteAnalyse.user, /Vorgaben der Redaktion für diese Seite[^\n]*\nInhalte für die Seite:\n- Festpreis nach Besichtigung\n- Kartons inklusive\n- Halteverbotszone\n\nAnweisung:\nBitte den Festpreis betonen\./);
 assert.match(analyse.user, /Erlaubte interne Linkziele \(nur diese, als Marker \[LINK: Seitenname\]\): Seniorenumzug · Firmenumzug/);
 assert.match(analyse.user, /Seitentyp: Hauptsilo-Seite/);
 assert.match(analyse.user, /Anbieterfakten/);
