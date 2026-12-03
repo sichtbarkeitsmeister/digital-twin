@@ -10,7 +10,7 @@ import {
 import { anthropicModelParams, SONNET_5_5_BUDGET_FACTOR } from "@/lib/ai/anthropic-model-params";
 import { reviveStringifiedToolInput } from "@/lib/ai/tolerant-json";
 import { CONTENT_API_KEY_ENV, resolveContentApiKey } from "@/lib/dt/content/model-config";
-import { sumAnthropicUsage } from "@/lib/dt/record-llm-usage";
+import { sumAnthropicUsage, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 import { DT_WEB_RESEARCH_TOOLS, sumServerToolUsage, type DtWebResearchUsage } from "@/lib/dt/seo/web-research";
 
 /** Pipeline error with a hint whether the job runner should try again later. */
@@ -115,18 +115,70 @@ export function llmErrorMessage(error: unknown): string {
   return "KI-Aufruf fehlgeschlagen.";
 }
 
+/** How long Anthropic keeps a cached prompt prefix: 5 minutes (write 1.25×) or 1 hour (write 2×). */
+export type ContentCacheTtl = "5m" | "1h";
+
+/**
+ * One part of the user message. Parts go to the API as text blocks in this order; a part with
+ * `cache` ends a cached prefix (everything up to and including it), so put what is identical
+ * across calls first and mark its last part.
+ */
+export type ContentUserPart = { text: string; cache?: boolean };
+
+/** The user message of a call: one text, or parts (`ContentUserPart`). */
+export type ContentUserContent = string | readonly ContentUserPart[];
+
+/** The user message as one text, the parts joined like `joinPromptParts` (for checks and logs). */
+export function contentUserText(user: ContentUserContent): string {
+  if (typeof user === "string") return user;
+  return user
+    .map((part) => part.text)
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function cacheControl(ttl: ContentCacheTtl): Anthropic.Messages.CacheControlEphemeral {
+  // The 5-minute TTL is the API's default; it is sent without `ttl` like before.
+  return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+}
+
+/**
+ * The request's system prompt as one text block that ends a cached prefix (tools + system):
+ * a second call with the same tools and system (the step's retry, the next page's call of the
+ * same step) reads it from the cache instead of paying the full input price.
+ */
+export function contentSystemBlocks(system: string, ttl: ContentCacheTtl = "5m"): Anthropic.Messages.TextBlockParam[] {
+  return [{ type: "text", text: system, cache_control: cacheControl(ttl) }];
+}
+
+/**
+ * The user message for the API. A plain string goes as before; parts become text blocks (empty
+ * ones dropped, the API refuses them) and the parts marked `cache` carry `cache_control`.
+ */
+export function contentUserMessage(user: ContentUserContent, ttl: ContentCacheTtl = "5m"): Anthropic.MessageParam {
+  if (typeof user === "string") return { role: "user", content: user };
+  const content: Anthropic.Messages.TextBlockParam[] = user
+    .filter((part) => part.text)
+    .map((part) => (part.cache ? { type: "text", text: part.text, cache_control: cacheControl(ttl) } : { type: "text", text: part.text }));
+  return { role: "user", content };
+}
+
 /**
  * One tool-forced call. The first model in `models` that exists answers; the rest are
  * fallbacks for retired model names. Streaming so long texts are not cut by the
- * non-streaming time limit.
+ * non-streaming time limit. The system prompt is always cached (`contentSystemBlocks`); user
+ * parts marked `cache` are cached with it, all with the same `cacheTtl` (the API wants a
+ * 1-hour entry before any 5-minute one, so one call uses one TTL).
  */
 export async function callContentTool(input: {
   models: string[];
   system: string;
-  user: string;
+  user: ContentUserContent;
   tool: Anthropic.Tool;
   maxTokens: number;
   timeoutMs?: number;
+  /** TTL of the call's cache entries; defaults to 5 minutes. */
+  cacheTtl?: ContentCacheTtl;
   /** Another tool's key (the Grounding agent); defaults to the Texte key. */
   apiKey?: string | null;
   /** Name of the tool in error messages („Texte“, „Grounding“). */
@@ -135,7 +187,7 @@ export async function callContentTool(input: {
   anthropic?: Anthropic;
 }): Promise<{
   json: unknown;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: LlmTokenUsage;
   model: string;
   /** Why the model stopped (`tool_use`, `end_turn` …); optional so test stubs need not set it. */
   stopReason?: string | null;
@@ -153,6 +205,8 @@ export async function callContentTool(input: {
   }
 
   const client = anthropic;
+  const ttl = input.cacheTtl ?? "5m";
+  const userMessage = contentUserMessage(input.user, ttl);
   const call = (forced: boolean) =>
     callAnthropicFirstAvailable({
       anthropic: client,
@@ -161,12 +215,15 @@ export async function callContentTool(input: {
       modelParams: (model) => cappedModelParams(model, input.maxTokens),
       timeoutMs: input.timeoutMs ?? STEP_TIMEOUT_MS,
       stream: true,
-      system: forced
-        ? input.system
-        : `${input.system}\n\nAntworte ausschließlich, indem du das Werkzeug „${input.tool.name}“ genau einmal aufrufst.`,
+      system: contentSystemBlocks(
+        forced
+          ? input.system
+          : `${input.system}\n\nAntworte ausschließlich, indem du das Werkzeug „${input.tool.name}“ genau einmal aufrufst.`,
+        ttl,
+      ),
       tools: [input.tool],
       toolChoice: forced ? { type: "tool", name: input.tool.name } : { type: "auto" },
-      messages: [{ role: "user", content: input.user }],
+      messages: [userMessage],
     });
   let result: Awaited<ReturnType<typeof callAnthropicFirstAvailable>>;
   try {
@@ -212,7 +269,7 @@ const MIN_RESEARCH_ROUND_MS = 10_000;
 
 export type ContentResearchCall = {
   model: string;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: LlmTokenUsage;
   web: DtWebResearchUsage;
 };
 

@@ -224,6 +224,9 @@ export type AktualitaetProgress = {
   calls: number;
   input_tokens: number;
   output_tokens: number;
+  /** Prompt-cache tokens of the calls (written / read); absent in rows saved before. */
+  cache_write_tokens?: number;
+  cache_read_tokens?: number;
   web_search_requests: number;
   web_fetch_requests: number;
   cost_eur: number;
@@ -239,6 +242,8 @@ export function emptyAktualitaetProgress(textKey: string): AktualitaetProgress {
     calls: 0,
     input_tokens: 0,
     output_tokens: 0,
+    cache_write_tokens: 0,
+    cache_read_tokens: 0,
     web_search_requests: 0,
     web_fetch_requests: 0,
     cost_eur: 0,
@@ -281,6 +286,8 @@ export function readAktualitaetProgress(raw: unknown, textKey: string): Aktualit
     calls: num(r.calls),
     input_tokens: num(r.input_tokens),
     output_tokens: num(r.output_tokens),
+    cache_write_tokens: num(r.cache_write_tokens),
+    cache_read_tokens: num(r.cache_read_tokens),
     web_search_requests: num(r.web_search_requests),
     web_fetch_requests: num(r.web_fetch_requests),
     cost_eur: num(r.cost_eur),

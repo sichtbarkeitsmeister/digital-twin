@@ -23,7 +23,7 @@ import {
   normalizeZielgruppenLists,
   type ContentZielgruppen,
 } from "@/lib/dt/content/zielgruppen";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 
 export const ZIELGRUPPEN_USAGE_MODE = "content.zielgruppen";
 const SUGGEST_TIMEOUT_MS = 60_000;
@@ -199,8 +199,7 @@ export async function suggestContentZielgruppen(
         mode: ZIELGRUPPEN_USAGE_MODE,
         via: "direct",
         model: call.model,
-        inputTokens: call.usage.inputTokens,
-        outputTokens: call.usage.outputTokens,
+        ...usageEventTokens(call.usage),
       });
       picked = normalizeZielgruppenAnswer(call.json, new Set(ids), primaryMax);
     } catch (error) {

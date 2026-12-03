@@ -34,7 +34,7 @@ import {
 import { estimateCostEur, roundEur } from "@/lib/dt/content/pricing";
 import { CONTENT_MAX_BLOCKS, normalizeBlocks, renderBlocksHtml, type ContentTextBlock } from "@/lib/dt/content/render";
 import { fillContentStepPrompt, loadContentStepPrompts, resolveContentStepPrompt } from "@/lib/dt/content/step-prompts";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 
 /** The `mode` of the usage event of a run. */
 export const GEO_TOOL_USAGE_MODE = "text-tool.geo";
@@ -196,7 +196,7 @@ export type GeoToolModelCall = (input: {
 export async function runGeoOnContext(
   context: GeoToolContext,
   options: { models: string[]; call?: GeoToolModelCall; timeoutMs?: number },
-): Promise<{ result: GeoToolResult; usage: { model: string; inputTokens: number; outputTokens: number } }> {
+): Promise<{ result: GeoToolResult; usage: { model: string } & LlmTokenUsage }> {
   const spec = geoToolSpec(context);
   const call = options.call ?? callContentTool;
   const answer = await call({
@@ -213,7 +213,7 @@ export async function runGeoOnContext(
   }
   const output: TextOutput = normalizeGeoOutput(answer.json, context);
   return {
-    usage: { model: answer.model, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens },
+    usage: { model: answer.model, ...answer.usage },
     result: {
       blocks: output.blocks,
       title: output.title,
@@ -246,8 +246,7 @@ export async function runGeoTool(
     mode: GEO_TOOL_USAGE_MODE,
     via: "direct",
     model: usage.model,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
+    ...usageEventTokens(usage),
   }).catch((error: unknown) => console.warn("[text-tool.geo] usage not recorded:", error instanceof Error ? error.message : error));
   return result;
 }

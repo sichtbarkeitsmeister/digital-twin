@@ -710,7 +710,7 @@ function testTimedOutCallThrows() {
   assert.throws(() => readWorkshopToolResult(null, "submit_anbieter"), /Kein verfügbares Modell/);
   const ok = readWorkshopToolResult({ response: toolMessage(partial, "tool_use"), model: "m" }, "submit_anbieter");
   assert.deepEqual(ok.json, partial);
-  assert.deepEqual(ok.usage, { inputTokens: 10, outputTokens: 5 });
+  assert.deepEqual(ok.usage, { inputTokens: 10, outputTokens: 5, cacheWriteTokens: 0, cacheWrite1hTokens: 0, cacheReadTokens: 0 });
   console.log("timed-out call throws: ok");
 }
 

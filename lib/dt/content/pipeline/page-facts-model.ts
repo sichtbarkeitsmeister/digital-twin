@@ -43,8 +43,13 @@ export type ContentPageFacts = {
   blocked: string[];
   at: string;
   model: string | null;
+  /** Uncached input tokens of the call (`input_tokens`); the cached ones are counted below. */
   input_tokens: number;
   output_tokens: number;
+  /** Input tokens the call wrote to the prompt cache (the first page of a run-through). */
+  cache_write_tokens?: number;
+  /** Input tokens the call read from the prompt cache (the conversations, from the second page on). */
+  cache_read_tokens?: number;
   cost_eur: number;
 };
 
@@ -95,6 +100,8 @@ export function readPageFacts(stepOutput: unknown): ContentPageFacts | null {
     model: text(r.model, 120) || null,
     input_tokens: count(r.input_tokens),
     output_tokens: count(r.output_tokens),
+    cache_write_tokens: count(r.cache_write_tokens),
+    cache_read_tokens: count(r.cache_read_tokens),
     cost_eur: count(r.cost_eur),
   };
 }

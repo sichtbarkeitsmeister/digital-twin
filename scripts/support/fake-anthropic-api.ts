@@ -9,6 +9,7 @@ export type FakeRequestBody = {
   model: string;
   max_tokens: number;
   thinking?: { type: string };
+  system?: unknown;
   tools?: Array<{ name: string }>;
   tool_choice?: { type: string };
   messages: Array<{ role: string; content: unknown }>;
@@ -26,7 +27,7 @@ export type FakeAnthropicApi = {
   close: () => Promise<void>;
 };
 
-export function messageStart(model = "claude-test"): Record<string, unknown> {
+export function messageStart(model = "claude-test", usage: Record<string, unknown> = { input_tokens: 100, output_tokens: 1 }): Record<string, unknown> {
   return {
     type: "message_start",
     message: {
@@ -37,8 +38,22 @@ export function messageStart(model = "claude-test"): Record<string, unknown> {
       content: [],
       stop_reason: null,
       stop_sequence: null,
-      usage: { input_tokens: 100, output_tokens: 1 },
+      usage,
     },
+  };
+}
+
+/** A forced tool call answering with `input`; `usage` is what message_start reports (cache fields included). */
+export function toolReply(name: string, input: unknown, usage?: Record<string, unknown>, model = "claude-test"): FakeReply {
+  return {
+    events: [
+      messageStart(model, usage),
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_test", name, input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 40 } },
+      { type: "message_stop" },
+    ],
   };
 }
 

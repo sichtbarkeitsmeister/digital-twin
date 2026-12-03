@@ -13,9 +13,10 @@ import assert from "node:assert/strict";
 
 import { EMPTY_CONTENT_FRESHNESS } from "../lib/dt/content/freshness";
 import { startContentRun, type enqueuePageJob } from "../lib/dt/content/pipeline/actions";
-import { ContentLlmError, type callContentTool } from "../lib/dt/content/pipeline/llm";
+import { ContentLlmError, contentUserText, type callContentTool } from "../lib/dt/content/pipeline/llm";
 import { BLOCKED_MARKERS, blockedBlock, blockedMarkerOf, extractBlockedStatements } from "../lib/dt/content/pipeline/blocked";
 import {
+  PAGE_FACTS_CACHE_TTL,
   PAGE_FACTS_NO_CONVERSATIONS_WARNING,
   PAGE_FACTS_SYSTEM,
   PAGE_FACTS_TOOL,
@@ -105,25 +106,44 @@ const facts = (patch: Partial<ContentPageFacts> = {}): ContentPageFacts => ({
     { fact: "Das Treppenhaus wird vor dem Termin ausgemessen.", topic: "Ablauf", source: "Gespräch 1", quote: "" },
   ],
   gaps: ["Versicherungssumme"],
-  conversations: 2, shortened: false, error: null, skipped: null, blocked: [], at: "2026-11-10T10:00:00.000Z", model: "claude-sonnet-4-6", input_tokens: 90_000, output_tokens: 1_200, cost_eur: 0.27,
+  conversations: 2, shortened: false, error: null, skipped: null, blocked: [], at: "2026-11-10T10:00:00.000Z", model: "claude-sonnet-4-6", input_tokens: 90_000, output_tokens: 1_200,
+  cache_write_tokens: 0, cache_read_tokens: 0, cost_eur: 0.27,
   ...patch,
 });
 
 // --- the prompt of the excerpt call ------------------------------------------------------------
 {
   const prompt = pageFactsPrompt(context(), [source(2), source(1)]);
-  assert.match(prompt.user, /Seite: Klaviertransport/);
-  assert.match(prompt.user, /Was kostet ein Klaviertransport\?/, "the page's questions say what to look for");
-  assert.match(prompt.user, /Familie Berger/, "the chosen avatar is part of the request");
-  assert.ok(prompt.user.indexOf("Gespräch 1: 10.01.2026 · Workshop 1") < prompt.user.indexOf("Gespräch 2: 10.02.2026 · Workshop 2"), "conversation order, not upload order");
-  assert.match(prompt.user, /Zusammenfassung 1[\s\S]*Wortlaut 1/, "summary and wording of each conversation");
-  assert.doesNotMatch(prompt.user, /Leistungen & Schwerpunkte/, "the thirteen sections are not the source here");
+  const text = contentUserText(prompt.user);
+  assert.match(text, /Seite: Klaviertransport/);
+  assert.match(text, /Was kostet ein Klaviertransport\?/, "the page's questions say what to look for");
+  assert.match(text, /Familie Berger/, "the chosen avatar is part of the request");
+  assert.ok(text.indexOf("Gespräch 1: 10.01.2026 · Workshop 1") < text.indexOf("Gespräch 2: 10.02.2026 · Workshop 2"), "conversation order, not upload order");
+  assert.match(text, /Zusammenfassung 1[\s\S]*Wortlaut 1/, "summary and wording of each conversation");
+  assert.doesNotMatch(text, /Leistungen & Schwerpunkte/, "the thirteen sections are not the source here");
   assert.equal(prompt.tool, PAGE_FACTS_TOOL);
   assert.equal(prompt.shortened, false);
 
+  // Prompt caching: the organisation's part (conversations) first and cached for an hour, the
+  // page and its avatar after it, so the next page of the run-through reads the corpus from the cache.
+  assert.equal(prompt.user.length, 2);
+  assert.equal(prompt.user[0]!.cache, true, "the stable part ends the cached prefix");
+  assert.ok(!prompt.user[1]!.cache, "the page part is not cached");
+  assert.equal(prompt.cacheTtl, "1h");
+  assert.equal(PAGE_FACTS_CACHE_TTL, "1h");
+  assert.match(prompt.user[0]!.text, /^## Kundengespräche/);
+  assert.doesNotMatch(prompt.user[0]!.text, /Klaviertransport|Familie Berger/, "nothing of the page in the cached part");
+  assert.match(prompt.user[1]!.text, /Seite: Klaviertransport[\s\S]*Familie Berger/);
+  assert.ok(text.indexOf("## Kundengespräche") < text.indexOf("Seite: Klaviertransport"), "the corpus before the page block");
+  // Another page of the same organisation: the cached part is the same, byte for byte.
+  const other = pageFactsPrompt(context({ page: { ...context().page, name: "Seniorenumzug", path: "/umzug/senioren" } }), [source(1), source(2)]);
+  assert.equal(other.user[0]!.text, prompt.user[0]!.text, "same organisation, same cached part");
+  assert.notEqual(other.user[1]!.text, prompt.user[1]!.text);
+
   // The approved evaluation goes first, and what it blocks is its own block.
   const withEvaluation = pageFactsPrompt(context(), [source(1), source(2)], EVALUATION);
-  const user = withEvaluation.user;
+  const user = contentUserText(withEvaluation.user);
+  assert.match(withEvaluation.user[0]!.text, /^## Anbieter-Auswertung \(vorrangig\)[\s\S]*## Gesperrt[\s\S]*## Kundengespräche/, "evaluation, blocked statements and conversations are the cached part");
   assert.ok(user.indexOf("## Anbieter-Auswertung (vorrangig)") < user.indexOf("## Gesperrt (nicht verwenden, auch nicht sinngemäß)"));
   assert.ok(user.indexOf("## Gesperrt (nicht verwenden, auch nicht sinngemäß)") < user.indexOf("## Kundengespräche"), "evaluation and blocked statements before the conversations");
   assert.match(user, /### Leistungen & Schwerpunkte\nKlaviertransporte bundesweit\./);
@@ -137,7 +157,7 @@ const facts = (patch: Partial<ContentPageFacts> = {}): ContentPageFacts => ({
   ]) {
     assert.ok(PAGE_FACTS_SYSTEM.includes(rule), rule);
   }
-  assert.doesNotMatch(prompt.user, /Gesperrt|Anbieter-Auswertung/, "nothing without an evaluation");
+  assert.doesNotMatch(text, /Gesperrt|Anbieter-Auswertung/, "nothing without an evaluation");
   const schema = PAGE_FACTS_TOOL.input_schema as { properties: { facts: { maxItems: number } } };
   assert.equal(schema.properties.facts.maxItems, PAGE_FACTS_MAX);
 
@@ -341,12 +361,12 @@ async function firstPart(input: { transcripts: number; callTool: ToolCall; evalu
 
 async function runnerTests() {
   // With conversations: one call, the excerpt in the step row, the step not done yet.
-  const seen: Array<{ user: string; maxTokens: number }> = [];
+  const seen: Array<{ user: string; maxTokens: number; cacheTtl: string | undefined }> = [];
   const answering: ToolCall = async (input) => {
-    seen.push({ user: input.user, maxTokens: input.maxTokens });
+    seen.push({ user: contentUserText(input.user), maxTokens: input.maxTokens, cacheTtl: input.cacheTtl });
     return {
       json: { facts: [{ fact: "Ein Flügeltransport kostet ab 480 Euro.", topic: "Preis", source: "Gespräch 2", quote: "" }], gaps: ["Versicherungssumme"] },
-      usage: { inputTokens: 90_000, outputTokens: 1_200 },
+      usage: { inputTokens: 900, outputTokens: 1_200, cacheReadTokens: 89_100 },
       model: "claude-sonnet-4-6",
       stopReason: "tool_use",
     };
@@ -354,11 +374,16 @@ async function runnerTests() {
   const ok = await firstPart({ transcripts: 2, callTool: answering });
   assert.equal(seen.length, 1);
   assert.match(seen[0]!.user, /Gespräch 2: 10\.02\.2026 · Workshop 2/);
+  assert.equal(seen[0]!.cacheTtl, "1h", "the excerpt call caches the conversations for an hour");
   assert.deepEqual([ok.outcome.partial, ok.outcome.halted], [true, false], "the Analyse follows in the next loop turn");
   assert.equal(ok.row.status, "pending");
   const stored = readPageFacts(ok.row.output)!;
   assert.deepEqual([stored.facts.length, stored.gaps, stored.conversations, stored.error], [1, ["Versicherungssumme"], 2, null]);
   assert.ok(stored.cost_eur > 0 && ok.row.output_tokens === 1_200);
+  assert.deepEqual([stored.input_tokens, stored.cache_read_tokens, stored.cache_write_tokens], [900, 89_100, 0], "the cache tokens are kept with the excerpt");
+  assert.deepEqual([ok.row.cache_read_tokens, ok.row.cache_write_tokens], [89_100, 0], "and on the step row");
+  const event = ok.db.rows("dt_llm_usage_events")[0] as { input_tokens: number; cache_read_tokens: number; cache_write_tokens: number };
+  assert.deepEqual([event.input_tokens, event.cache_read_tokens, event.cache_write_tokens], [900, 89_100, 0], "and in the usage event");
   assert.ok(Number(ok.page.cost_eur) > 0.1, "the call is on the page's cost");
   assert.equal((ok.db.rows("dt_llm_usage_events")[0] as { mode: string }).mode, PAGE_FACTS_USAGE_MODE);
   assert.equal(reviewPageFacts([ok.row])!.summary, "1 Fakt aus 2 Gesprächen");

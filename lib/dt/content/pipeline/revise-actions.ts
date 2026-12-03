@@ -40,7 +40,7 @@ import { estimateCostEur, roundEur } from "@/lib/dt/content/pricing";
 import { ContentTextLimitError, htmlToMarkdown, normalizeBlocks, parseBlocksFromHtml, renderBlocksHtml, type ContentTextBlock } from "@/lib/dt/content/render";
 import { contentDbErrorMessage, num, type ContentPageRow, type ContentStepRow } from "@/lib/dt/content/store";
 import type { ContentFinding } from "@/lib/dt/content/types";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 
 const REVISE_TIMEOUT_MS = 180_000;
 const REVISE_WATERMARK_MS = 90_000;
@@ -136,8 +136,7 @@ export async function previewRevision(
     mode: REVISE_USAGE_MODE,
     via: "direct",
     model: call.model,
-    inputTokens: call.usage.inputTokens,
-    outputTokens: call.usage.outputTokens,
+    ...usageEventTokens(call.usage),
   });
 
   const checked = checkRevision(call.json, before, request, revisionAllowedText(context));
