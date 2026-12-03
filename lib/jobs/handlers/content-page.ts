@@ -4,6 +4,7 @@ import { interruptedStepMessage } from "@/lib/dt/content/job-state";
 import { CONTENT_STOP_REASON_TIMEOUT, CONTENT_TIMEOUT_FINAL_MESSAGE, ContentLlmError } from "@/lib/dt/content/pipeline/llm";
 import { pageHasExistingText } from "@/lib/dt/content/pipeline/existing-inventory";
 import { readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import { CONTENT_RESEARCH_MAX_MS, contentResearchDue } from "@/lib/dt/content/pipeline/research-model";
 import { questionStopDue, reviewStopDue } from "@/lib/dt/content/pipeline/question-stop";
 import {
   markContentStepError,
@@ -157,8 +158,8 @@ export async function runContentPageSteps(input: {
   let next: number | null = null;
 
   try {
-    // One turn per step, plus the Faktenauszug before the Analyse and the stop for questions.
-    for (let ran = 0; ran < CONTENT_STEP_COUNT + 3; ran++) {
+    // One turn per step, plus the Faktenauszug and the Recherche before the Analyse and the stop for questions.
+    for (let ran = 0; ran < CONTENT_STEP_COUNT + 4; ran++) {
       page = await loadContentPageById(service, pageId);
       if (!page) return { ok: true, result: { skipped: "page_missing" } };
       if (page.state !== "laeuft") return { ok: true, result: { skipped: page.state } };
@@ -265,6 +266,9 @@ export async function runContentPageSteps(input: {
             : def?.step === CONTENT_STEP_ANALYSE && !readPageFacts(steps.find((s) => s.step === next)?.output)
               ? // The Faktenauszug reads all conversations before the Analyse: a long call.
                 FULL_TEXT_STEP_MS
+              : def?.step === CONTENT_STEP_ANALYSE && contentResearchDue(steps.find((s) => s.step === next)?.output)
+                ? // Then the Recherche: one call with web fetch and up to three searches.
+                  CONTENT_RESEARCH_MAX_MS
               : def?.step === CONTENT_STEP_ANALYSE && pageHasExistingText(page)
                 ? // With the inventory of the existing text the Analyse writes about as much as a page text.
                   FULL_TEXT_STEP_MS

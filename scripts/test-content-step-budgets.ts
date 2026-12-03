@@ -123,9 +123,13 @@ const pageRow = (patch: Partial<ContentPageRow> = {}): ContentPageRow => ({
 const doneUpTo = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ page_id: PAGE_ID, organisation_id: ORG, step: i + 1, name: contentStepDefinition(i + 1)!.name, status: "done" }));
 
-async function loopSlot(stepsDone: number, secondsLeft: number, factsStored = false): Promise<number[]> {
+async function loopSlot(stepsDone: number, secondsLeft: number, factsStored: boolean | "researched" = false): Promise<number[]> {
+  const research = { live_text_source: "crawl", live_text_chars: 0, questions: [], angles: [], sources: [], queries: [], searches: 3, fetches: 1, errors: [] };
   const waitingAnalyse = factsStored
-    ? [{ page_id: PAGE_ID, organisation_id: ORG, step: 1, name: "Analyse", status: "pending", output: { page_facts: { facts: [], gaps: [], conversations: 0 } } }]
+    ? [{
+        page_id: PAGE_ID, organisation_id: ORG, step: 1, name: "Analyse", status: "pending",
+        output: { page_facts: { facts: [], gaps: [], conversations: 0 }, ...(factsStored === "researched" ? { research } : {}) },
+      }]
     : [];
   const db = new FakeDb({ dt_content_pages: [pageRow({ step: stepsDone || null })], dt_content_steps: [...doneUpTo(stepsDone), ...waitingAnalyse] });
   const calls: number[] = [];
@@ -144,7 +148,17 @@ async function slots() {
   assert.deepEqual(await loopSlot(9, 230), [CONTENT_STEP_ENDABNAHME]);
   assert.deepEqual(await loopSlot(0, 100), [], "a new page first makes its Faktenauszug (all conversations): it waits for a full tick");
   assert.deepEqual(await loopSlot(0, 230), [1]);
-  assert.deepEqual(await loopSlot(0, 100, true), [1], "with the Faktenauszug stored, the Analyse itself starts with a short remainder");
+  assert.deepEqual(await loopSlot(0, 100, true), [1], "with the Faktenauszug stored, the Recherche starts with 90 s left");
+  assert.deepEqual(await loopSlot(0, 80, true), [], "with less, the Recherche (web fetch and search) waits for the next tick");
+  assert.deepEqual(await loopSlot(0, 50, "researched"), [1], "with the Recherche stored, the Analyse itself starts with a short remainder");
+  const switchedOff = process.env.DT_CONTENT_RESEARCH;
+  process.env.DT_CONTENT_RESEARCH = "off";
+  try {
+    assert.deepEqual(await loopSlot(0, 50, true), [1], "DT_CONTENT_RESEARCH=off: the Analyse follows the Faktenauszug as before");
+  } finally {
+    if (switchedOff === undefined) delete process.env.DT_CONTENT_RESEARCH;
+    else process.env.DT_CONTENT_RESEARCH = switchedOff;
+  }
   console.log("job loop slots: ok");
 }
 

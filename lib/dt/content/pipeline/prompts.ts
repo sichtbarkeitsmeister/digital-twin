@@ -15,6 +15,7 @@ import { BLOCKED_HEADING, blockedBlock, extractBlockedStatements } from "@/lib/d
 import { audienceBlockText } from "@/lib/dt/content/zielgruppen";
 import { rephraseChunkKeywords } from "@/lib/dt/content/pipeline/rephrase-guard";
 import { pageFactsBlock, type ContentPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import { contentResearchBlock, hasResearchLists, researchQuestionKey, type ContentPageResearch } from "@/lib/dt/content/pipeline/research-model";
 import {
   EXISTING_INVENTORY_DECISIONS,
   EXISTING_INVENTORY_EXCERPT_MAX,
@@ -163,6 +164,13 @@ export type ContentPipelineContext = {
    * standalone tools.
    */
   pageFacts?: ContentPageFacts | null;
+  /**
+   * The Recherche made before the Analyse (`research-model.ts`): the users' questions and the
+   * ranking pages' angles from a web search; only the Analyse reads them, for content_angle and
+   * fanout_questions, never as facts. Its live text is `existingText`. Null on pages whose
+   * Analyse ran before it existed, with `DT_CONTENT_RESEARCH=off`, and in the standalone tools.
+   */
+  research?: ContentPageResearch | null;
   /** Questions answered with „KUNDE PRÜFT“ and their placeholders; part of the Anbieterfakten block. */
   pendingChecks?: ContentPendingCheck[];
   /** What is known for the question rules (Kontaktdaten, pool, notes, Anbieterfakten); the pipeline only. */
@@ -1165,6 +1173,13 @@ const EXISTING_INVENTORY_SCHEMA = {
   },
 } as const;
 
+/**
+ * The Analyse's rule for the Recherche block: what the web search showed shapes the angle and
+ * the questions, nothing else. Its questions keep the source „Recherche“ (`normalizeAnalyse`).
+ */
+const ANALYSE_RESEARCH_RULE =
+  "Recherche: Der Block „Recherche“ zeigt, welche Fragen Nutzer laut Websuche stellen und welche Blickwinkel die rankenden Seiten wählen. Er dient nur für content_angle und fanout_questions: Fragen, die du von dort übernimmst, bekommen source „Recherche“. Aus der Recherche kommt nie ein Fakt über den Anbieter – nichts davon in usable_facts, hormozi oder assumptions über den Anbieter; Preise, Zahlen und Leistungen anderer Seiten gelten nicht für ihn.";
+
 function analyse(context: ContentPipelineContext): ContentStepSpec {
   const { page } = context;
   const crawl = page.source === "crawl";
@@ -1174,6 +1189,8 @@ function analyse(context: ContentPipelineContext): ContentStepSpec {
   const existingTextRole = inventory
     ? "Der bisherige Text ist Quelle: Du inventarisierst ihn in existing_inventory."
     : "Der bisherige Text ist nur Orientierung für Thema und Begriffe.";
+  // Only a page with a Recherche gets its block and rules; every other prompt stays as it was.
+  const research = hasResearchLists(context.research) ? context.research : null;
   return {
     maxTokens: inventory ? ANALYSE_INVENTORY_MAX_TOKENS : ANALYSE_MAX_TOKENS,
     system: `${BASE_RULES}
@@ -1183,7 +1200,7 @@ ${QUESTION_RULES}
 Schritt ${CONTENT_STEP_ANALYSE} Analyse: Du legst fest, wonach Menschen suchen, wenn sie diese Seite brauchen, welche Fragen sie dabei haben, was die Seite leisten muss und welche Fakten dafür belegt sind. Du schreibst die Seite NICHT.
 
 Suchintention: intent.primary ist genau einer von ${CONTENT_INTENTS.join(" | ")}; modifiers aus ${CONTENT_INTENT_MODIFIERS.join(" | ")} (mehrere möglich, ymyl = Gesundheit, Recht, Geld). journey_phase: ${CONTENT_JOURNEY_PHASES.join(" | ")}. conversion_goal: ${CONTENT_CONVERSION_GOALS.join(" | ")}. content_angle: ${CONTENT_ANGLES.join(" | ")}. Nur diese Werte.
-content_angle wählst du nach Thema und Nutzerfragen dieser Seite, nicht nach dem Avatar.
+content_angle wählst du nach Thema und Nutzerfragen dieser Seite, nicht nach dem Avatar.${research ? `\n${ANALYSE_RESEARCH_RULE}` : ""}
 Keywords: ${
       page.keywords
         ? `Das Hauptkeyword ${keywordLabel(page)} ist gesetzt – übernimm es wörtlich als main_keyword, nicht ersetzen, nicht umformulieren. Nebenkeywords ${keywordLabel(page)} übernehmen und um 2–5 passende Varianten ergänzen; kein Suchvolumen erfinden.`
@@ -1205,7 +1222,14 @@ deferred_questions: Fragen, die eine andere Seite der Website besser beantwortet
 dropped_questions: Fragen, die hier nicht hingehören, mit reason.
 hormozi: Alle Bausteine gelten für das Thema DIESER Seite, nicht für das Unternehmen allgemein. traumziel (was der Avatar bei genau dieser Leistung wirklich will), hauptschmerz (das Problem, das genau diese Seite löst), groesste_huerde (was ihn bei dieser Leistung vom Auftrag abhält), einwaende (die 2–4 wichtigsten Einwände gegen genau diese Leistung, in seiner Reihenfolge), moeglicher_beweis (nur belegte Beweise aus den Anbieterfakten; sonst „kein belegter Beweis“), gewuenschter_cta (passend zu conversion_goal und den Kontaktwegen aus den Fakten). Quellen in dieser Reihenfolge: Faktenauszug dieser Seite, Nutzerfragen, Seitenname, Keywords und KI-Prompt der Seite, dann die übrigen Anbieterfakten. Der Avatar bestimmt Blickwinkel, Sprache und Entscheidungsverhalten, nicht das Thema. Sein allgemeines Hauptproblem nimmst du nur, wenn diese Seite genau davon handelt. Nichts erfinden.
 ${analyseAudienceRule(context)}usable_facts: belegte Fakten für diese Seite, je ein Satz. missing_facts: was der Text bräuchte, aber nirgends belegt ist – lieber benennen als später erfinden. assumptions: was du ohne Beleg annimmst.${inventory ? `\n${EXISTING_INVENTORY_RULE}` : ""}`,
-    user: join([pageBlock(context), anbieterBlock(context), settingsBlock(context.settings), avatarBlock(context), notesBlock(context)]),
+    user: join([
+      pageBlock(context),
+      research ? contentResearchBlock(research) : "",
+      anbieterBlock(context),
+      settingsBlock(context.settings),
+      avatarBlock(context),
+      notesBlock(context),
+    ]),
     tool: {
       name: "submit_analyse",
       description: "Suchintention, Keywords, Fragen, Hormozi-Bausteine und Faktenlage für diese Seite.",
@@ -1310,6 +1334,8 @@ export function normalizeAnalyse(json: unknown, context: ContentPipelineContext)
   const excelQuestions = page.user_questions;
   const questionKey = (q: string) => q.trim().toLowerCase().replace(/[?!.\s]+$/g, "");
   const excelKeys = new Set(excelQuestions.map(questionKey));
+  // Questions the Analyse took from the Recherche are „Recherche“, whatever source the model gave.
+  const researchKeys = new Set((context.research?.questions ?? []).map((q) => researchQuestionKey(q.text)));
 
   const fanout: AnalyseOutput["fanout_questions"] = [];
   const seen = new Set<string>();
@@ -1322,7 +1348,7 @@ export function normalizeAnalyse(json: unknown, context: ContentPipelineContext)
     const fromExcel = excelKeys.has(key);
     fanout.push({
       question,
-      source: fromExcel ? "Spalte H" : oneOf(q.source, CONTENT_QUESTION_SOURCES, "Recherche"),
+      source: fromExcel ? "Spalte H" : researchKeys.has(key) ? "Recherche" : oneOf(q.source, CONTENT_QUESTION_SOURCES, "Recherche"),
       theme: str(q.theme, 80),
     });
   }

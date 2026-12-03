@@ -361,6 +361,26 @@ export type ContentReview = {
     blocked: string[];
   } | null;
   /**
+   * The Recherche before the Analyse (`research-model.ts`): where the existing text comes from
+   * and what the web search showed. Null until it ran, on pages whose Analyse ran before it
+   * existed, and with `DT_CONTENT_RESEARCH=off`. The live text itself stays on the server.
+   */
+  research: {
+    /** `web_fetch` = „Live-Abruf“, `crawl` = the crawl's stored text, `none` = no existing text. */
+    live_text_source: "web_fetch" | "crawl" | "none";
+    live_text_chars: number;
+    /** The users' questions, each with the search result it rests on. */
+    questions: Array<{ text: string; source_url: string | null }>;
+    /** The ranking pages' angles. */
+    angles: Array<{ text: string; source_url: string | null }>;
+    sources: Array<{ url: string; title: string | null }>;
+    queries: string[];
+    searches: number;
+    fetches: number;
+    errors: string[];
+    cost_eur: number;
+  } | null;
+  /**
    * „Bestehender Text“: the Analyse's passages of the page's existing text (crawl or Word file),
    * each with keep / rewrite / drop. Null on pages without one and for Analyses from before.
    */
