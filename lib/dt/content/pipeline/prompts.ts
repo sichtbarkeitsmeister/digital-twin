@@ -15,6 +15,14 @@ import { BLOCKED_HEADING, blockedBlock, extractBlockedStatements } from "@/lib/d
 import { audienceBlockText } from "@/lib/dt/content/zielgruppen";
 import { rephraseChunkKeywords } from "@/lib/dt/content/pipeline/rephrase-guard";
 import { pageFactsBlock, type ContentPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import {
+  EXISTING_INVENTORY_DECISIONS,
+  EXISTING_INVENTORY_EXCERPT_MAX,
+  EXISTING_INVENTORY_MAX,
+  normalizeExistingInventory,
+  readExistingInventory,
+  type ExistingInventoryPassage,
+} from "@/lib/dt/content/pipeline/existing-inventory";
 import type Anthropic from "@anthropic-ai/sdk";
 
 import type { ContactPromptData } from "@/lib/dt/contact-data";
@@ -209,6 +217,15 @@ export const CONTENT_ANGLES = [
 ] as const;
 export const CONTENT_QUESTION_SOURCES = ["Spalte H", "Recherche", "Avatar", "Anbieterfakten"] as const;
 
+export {
+  EXISTING_INVENTORY_DECISIONS,
+  EXISTING_INVENTORY_EXCERPT_MAX,
+  EXISTING_INVENTORY_MAX,
+  normalizeExistingInventory,
+  readExistingInventory,
+  type ExistingInventoryPassage,
+};
+
 export type AnalyseOutput = {
   intent: { primary: (typeof CONTENT_INTENTS)[number]; modifiers: (typeof CONTENT_INTENT_MODIFIERS)[number][] };
   journey_phase: (typeof CONTENT_JOURNEY_PHASES)[number];
@@ -232,6 +249,11 @@ export type AnalyseOutput = {
   usable_facts: string[];
   missing_facts: string[];
   assumptions: string[];
+  /**
+   * The page's existing text in passages, each with keep / rewrite / drop. Only on pages with an
+   * existing text (crawl with a live URL, or an uploaded Word file); older outputs have none.
+   */
+  existing_inventory?: ExistingInventoryPassage[];
 };
 
 /** At most this many fan-out questions are marked for the Fragen-Abschnitt („FAQ:“). */
@@ -637,6 +659,80 @@ function sourceLine(page: ContentPipelinePage): string {
   return "Crawl der bestehenden Website (kein Briefing, Keywords und Fragen werden hier erarbeitet)";
 }
 
+// --- the existing text as a source: inventory of the Analyse ------------------------------------
+
+/**
+ * The page has an existing text the Analyse sorts into keep / rewrite / drop: a crawl page with
+ * its live text or a page with an uploaded Word file. Never the standalone tools, whose upload is
+ * briefing material, and never a page without text.
+ */
+export function inventoriesExistingText(context: Pick<ContentPipelineContext, "page" | "existingText">): boolean {
+  return (context.page.source === "crawl" || context.page.source === "upload") && Boolean(context.existingText?.trim());
+}
+
+/**
+ * The prompts treat the existing text as a source: the page has one, and the Analyse is still to
+ * come or has inventoried it. An Analyse from before the inventory leaves everything as it was.
+ */
+function existingTextIsSource(context: Pick<ContentPipelineContext, "page" | "existingText"> & { outputs?: ContentPipelineContext["outputs"] }): boolean {
+  if (!inventoriesExistingText(context)) return false;
+  const analyse = context.outputs?.[CONTENT_STEP_ANALYSE];
+  return !analyse || readExistingInventory(analyse) !== null;
+}
+
+/** The passages the Analyse kept („keep“); empty without an inventory. */
+export function keptPassages(context: { outputs?: ContentPipelineContext["outputs"] }): ExistingInventoryPassage[] {
+  return (readExistingInventory(context.outputs?.[CONTENT_STEP_ANALYSE]) ?? []).filter((p) => p.decision === "keep");
+}
+
+export const KEPT_PASSAGES_HEADING = "## Übernommene Inhalte der bisherigen Seite (müssen erhalten bleiben)";
+
+/**
+ * The passages of the existing text the Analyse kept, one line each: „- [p3] Thema: Wortlaut“.
+ * Empty string when there are none (no existing text, an older Analyse, nothing kept).
+ */
+export function keptPassagesBlock(context: { outputs?: ContentPipelineContext["outputs"] }): string {
+  const kept = keptPassages(context);
+  if (kept.length === 0) return "";
+  const line = (text: string) => text.replace(/\s+/g, " ").trim();
+  return [KEPT_PASSAGES_HEADING, ...kept.map((p) => `- [${p.id}] ${line(p.topic) || "ohne Thema"}: ${line(p.excerpt)}`)].join("\n");
+}
+
+/** Locked rule of the SEO step when passages were kept. */
+export const KEPT_PASSAGES_SEO_RULE =
+  "Übernommene Inhalte (feste Regel): Jede Passage unter „Übernommene Inhalte“ kommt mit allen Aussagen, Zahlen und Namen in einen passenden Abschnitt; die Formulierung darfst du anpassen. Passagen mit drop verwendest du nicht.";
+/** Locked rule of GEO, Aktualitätsprüfung, Hormozi, Vermenschlichung and Lektorat when passages were kept. */
+export const KEPT_PASSAGES_KEEP_RULE = "Übernommene Inhalte (feste Regel): Aussagen, Zahlen und Namen aus „Übernommene Inhalte“ bleiben erhalten.";
+/** Locked rule of the Faktencheck when passages were kept. */
+export const KEPT_PASSAGES_FAKTENCHECK_RULE =
+  "Übernommene Inhalte (feste Regel): Aussagen aus „Übernommene Inhalte“ sind belegt und kein Befund „unbelegt“.";
+
+/** The rule as a list for `stepSystem`'s extras: empty when nothing was kept, so such pages read as before. */
+export function keptPassagesRules(context: { outputs?: ContentPipelineContext["outputs"] }, rule: string): string[] {
+  return keptPassages(context).length > 0 ? [rule] : [];
+}
+
+/** Fakten-Satz of the existing text in the page block: keep passages count, the rest as before. */
+const EXISTING_TEXT_FACTS_RULE =
+  "Fakten aus Passagen, die die Analyse mit keep markiert, gelten als belegt, außer sie widersprechen den Anbieterfakten oder stehen unter „Gesperrt“. Alles andere gilt nur, wenn es auch in den Anbieterfakten steht.";
+
+function existingTextBlock(context: ContentPipelineContext): string {
+  const { page } = context;
+  if (!context.existingText) return "";
+  if (page.source === "standalone") {
+    return `\n## Hochgeladenes Material (Briefing oder bisheriger Text, nur zur Orientierung)\nThema, Umfang, Begriffe, Aufbau. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten oder den Anmerkungen der Redaktion stehen – sonst sind sie unbelegt und bekommen [BITTE PRÜFEN: …].\n${clip(context.existingText, MAX_STANDALONE_MATERIAL_CHARS)}`;
+  }
+  const source = existingTextIsSource(context);
+  if (page.source === "upload") {
+    return source
+      ? `\n## Bisheriger Text der Seite (${UPLOAD_SOURCE_WORDING})\nSo hat der Kunde die Seite bisher geschrieben: Thema, Umfang, Begriffe, Aufbau. ${EXISTING_TEXT_FACTS_RULE}\n${clip(context.existingText, MAX_STANDALONE_MATERIAL_CHARS)}`
+      : `\n## Bisheriger Text der Seite (${UPLOAD_SOURCE_WORDING}; nur zur Orientierung)\nSo hat der Kunde die Seite bisher geschrieben: Thema, Umfang, Begriffe, Aufbau. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten stehen – sonst sind sie unbelegt.\n${clip(context.existingText, MAX_STANDALONE_MATERIAL_CHARS)}`;
+  }
+  return source
+    ? `\n## Bisheriger Text der Seite (Live-Website)\nSo liest sich die Seite heute: Thema, Umfang, Begriffe. ${EXISTING_TEXT_FACTS_RULE}\n${clip(context.existingText, MAX_EXISTING_TEXT_CHARS)}`
+    : `\n## Bisheriger Text der Seite (Live-Website, nur zur Orientierung)\nSo liest sich die Seite heute: Thema, Umfang, Begriffe. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten stehen – sonst sind sie unbelegt.\n${clip(context.existingText, MAX_EXISTING_TEXT_CHARS)}`;
+}
+
 export function pageBlock(context: ContentPipelineContext): string {
   const { page } = context;
   const standalone = page.source === "standalone";
@@ -672,13 +768,7 @@ export function pageBlock(context: ContentPipelineContext): string {
     context.structureOutline
       ? `\n## Weitere Seiten der Website (zur Abgrenzung: welche Fragen gehören auf eine andere Seite; keine Fakten)\n${clip(context.structureOutline, MAX_OUTLINE_CHARS)}`
       : "",
-    context.existingText
-      ? standalone
-        ? `\n## Hochgeladenes Material (Briefing oder bisheriger Text, nur zur Orientierung)\nThema, Umfang, Begriffe, Aufbau. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten oder den Anmerkungen der Redaktion stehen – sonst sind sie unbelegt und bekommen [BITTE PRÜFEN: …].\n${clip(context.existingText, MAX_STANDALONE_MATERIAL_CHARS)}`
-        : upload
-          ? `\n## Bisheriger Text der Seite (${UPLOAD_SOURCE_WORDING}; nur zur Orientierung)\nSo hat der Kunde die Seite bisher geschrieben: Thema, Umfang, Begriffe, Aufbau. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten stehen – sonst sind sie unbelegt.\n${clip(context.existingText, MAX_STANDALONE_MATERIAL_CHARS)}`
-          : `\n## Bisheriger Text der Seite (Live-Website, nur zur Orientierung)\nSo liest sich die Seite heute: Thema, Umfang, Begriffe. Fakten daraus gelten nur, wenn sie auch in den Anbieterfakten stehen – sonst sind sie unbelegt.\n${clip(context.existingText, MAX_EXISTING_TEXT_CHARS)}`
-      : "",
+    existingTextBlock(context),
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -895,9 +985,23 @@ function droppedNote(dropped: Record<string, number>): string {
   return parts.length > 0 ? `\n… (gekürzt: ganze Einträge weggelassen – ${parts.join(", ")})` : "";
 }
 
+/**
+ * The Analyse as later steps quote it: a kept passage without its wording, which stands in
+ * „Übernommene Inhalte“ already; rewrite and drop passages whole (SEO must recognise them).
+ */
+function analyseForPrompt(output: unknown): unknown {
+  const inventory = readExistingInventory(output);
+  if (!inventory) return output;
+  return {
+    ...rec(output),
+    existing_inventory: inventory.map((p) => (p.decision === "keep" ? { id: p.id, topic: p.topic, decision: p.decision } : p)),
+  };
+}
+
 function outputBlock(context: ContentPipelineContext, step: number, title: string, max = MAX_OUTPUT_CHARS): string {
-  const output = context.outputs[step];
-  if (!output) return "";
+  const stored = context.outputs[step];
+  if (!stored) return "";
+  const output = step === CONTENT_STEP_ANALYSE ? analyseForPrompt(stored) : stored;
   const { json, dropped } = shrinkStepOutput(output, max);
   return `## ${title}\n${json}${droppedNote(dropped)}`;
 }
@@ -1033,13 +1137,45 @@ export function stepSystem(instruction: string, settings: ContentTextSettings, e
 
 // --- the steps ---------------------------------------------------------------------------------
 
+/** Output budget of the Analyse. */
+export const ANALYSE_MAX_TOKENS = 6_000;
+/**
+ * With the inventory of an existing text: up to 30 passages of up to 600 characters, about 6,000
+ * tokens more. A cut-off answer fails the step; only what is written is billed.
+ */
+export const ANALYSE_INVENTORY_MAX_TOKENS = 16_000;
+
+/** The Analyse's instruction for `existing_inventory` (pages with an existing text only). */
+export const EXISTING_INVENTORY_RULE = `existing_inventory: Teile den bisherigen Text in inhaltliche Passagen (je Absatz, Liste oder Abschnitt, höchstens ${EXISTING_INVENTORY_MAX}). id: p1, p2 … excerpt: der Wortlaut, höchstens ${EXISTING_INVENTORY_EXCERPT_MAX} Zeichen. topic: 1–4 Wörter. decision: keep = Aussage stimmt, passt zu dieser Seite und bleibt inhaltlich erhalten (die Formulierung darf geglättet werden); rewrite = das Thema bleibt, der Text wird neu geschrieben; drop = gehört nicht auf diese Seite. reason: ein Satz. Immer drop: Heil- oder Wirkversprechen ohne Beleg, Aussagen, die den Anbieterfakten widersprechen oder unter „Gesperrt“ stehen, Veraltetes, Themen einer anderen Seite. Im Zweifel keep.`;
+
+const EXISTING_INVENTORY_SCHEMA = {
+  type: "array",
+  maxItems: EXISTING_INVENTORY_MAX,
+  description: "Der bisherige Text in inhaltlichen Passagen, je mit Entscheidung.",
+  items: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "p1, p2 …" },
+      excerpt: { type: "string", description: `Wortlaut der Passage, höchstens ${EXISTING_INVENTORY_EXCERPT_MAX} Zeichen.` },
+      topic: { type: "string", description: "Thema in 1–4 Wörtern." },
+      decision: { type: "string", enum: [...EXISTING_INVENTORY_DECISIONS] },
+      reason: { type: "string", description: "Ein Satz." },
+    },
+    required: ["id", "excerpt", "topic", "decision", "reason"],
+  },
+} as const;
+
 function analyse(context: ContentPipelineContext): ContentStepSpec {
   const { page } = context;
   const crawl = page.source === "crawl";
   const upload = page.source === "upload";
   const standalone = page.source === "standalone";
+  const inventory = inventoriesExistingText(context);
+  const existingTextRole = inventory
+    ? "Der bisherige Text ist Quelle: Du inventarisierst ihn in existing_inventory."
+    : "Der bisherige Text ist nur Orientierung für Thema und Begriffe.";
   return {
-    maxTokens: 6_000,
+    maxTokens: inventory ? ANALYSE_INVENTORY_MAX_TOKENS : ANALYSE_MAX_TOKENS,
     system: `${BASE_RULES}
 
 ${QUESTION_RULES}
@@ -1052,9 +1188,9 @@ Keywords: ${
       page.keywords
         ? `Das Hauptkeyword ${keywordLabel(page)} ist gesetzt – übernimm es wörtlich als main_keyword, nicht ersetzen, nicht umformulieren. Nebenkeywords ${keywordLabel(page)} übernehmen und um 2–5 passende Varianten ergänzen; kein Suchvolumen erfinden.`
         : crawl
-          ? "Diese Seite kommt aus dem Crawl, ohne Briefing: Leite Haupt- und Nebenkeywords aus Seite, Leistung, Avatar und Ort (nur wenn der Anbieter regional arbeitet und ein Ort in den Fakten steht) ab. Der bisherige Text ist nur Orientierung für Thema und Begriffe."
+          ? `Diese Seite kommt aus dem Crawl, ohne Briefing: Leite Haupt- und Nebenkeywords aus Seite, Leistung, Avatar und Ort (nur wenn der Anbieter regional arbeitet und ein Ort in den Fakten steht) ab. ${existingTextRole}`
           : upload
-            ? `Der bisherige Text dieser Seite kommt ${UPLOAD_SOURCE_WORDING}, ein Hauptkeyword ist nicht vorgegeben: Leite Haupt- und Nebenkeywords aus Seite, Leistung, Avatar und Ort (nur wenn der Anbieter regional arbeitet und ein Ort in den Fakten steht) ab. Der bisherige Text ist nur Orientierung für Thema und Begriffe.`
+            ? `Der bisherige Text dieser Seite kommt ${UPLOAD_SOURCE_WORDING}, ein Hauptkeyword ist nicht vorgegeben: Leite Haupt- und Nebenkeywords aus Seite, Leistung, Avatar und Ort (nur wenn der Anbieter regional arbeitet und ein Ort in den Fakten steht) ab. ${existingTextRole}`
           : standalone
             ? "Das Briefing nennt kein Hauptkeyword: Leite Haupt- und Nebenkeywords aus Seitenname, hochgeladenem Material, Leistung, Avatar und Ort (nur wenn der Anbieter regional arbeitet und ein Ort in den Fakten steht) ab, 2–5 Wörter. Das Material ist nur Orientierung für Thema und Begriffe."
             : "Es gibt kein Hauptkeyword aus der Excel: leite es aus Seite, Leistung und Ort (nur aus den Fakten) ab, 2–5 Wörter."
@@ -1068,7 +1204,7 @@ fanout_questions: mindestens 8 Fragen, die eine vollständige Antwort auf main_q
 deferred_questions: Fragen, die eine andere Seite der Website besser beantwortet (keine Kannibalisierung) – link_to ist der Name dieser Seite (nur erlaubte Linkziele oder Seiten aus der Website-Liste), short_answer_hint sagt, wie diese Seite in einem Satz darauf verweist.
 dropped_questions: Fragen, die hier nicht hingehören, mit reason.
 hormozi: Alle Bausteine gelten für das Thema DIESER Seite, nicht für das Unternehmen allgemein. traumziel (was der Avatar bei genau dieser Leistung wirklich will), hauptschmerz (das Problem, das genau diese Seite löst), groesste_huerde (was ihn bei dieser Leistung vom Auftrag abhält), einwaende (die 2–4 wichtigsten Einwände gegen genau diese Leistung, in seiner Reihenfolge), moeglicher_beweis (nur belegte Beweise aus den Anbieterfakten; sonst „kein belegter Beweis“), gewuenschter_cta (passend zu conversion_goal und den Kontaktwegen aus den Fakten). Quellen in dieser Reihenfolge: Faktenauszug dieser Seite, Nutzerfragen, Seitenname, Keywords und KI-Prompt der Seite, dann die übrigen Anbieterfakten. Der Avatar bestimmt Blickwinkel, Sprache und Entscheidungsverhalten, nicht das Thema. Sein allgemeines Hauptproblem nimmst du nur, wenn diese Seite genau davon handelt. Nichts erfinden.
-${analyseAudienceRule(context)}usable_facts: belegte Fakten für diese Seite, je ein Satz. missing_facts: was der Text bräuchte, aber nirgends belegt ist – lieber benennen als später erfinden. assumptions: was du ohne Beleg annimmst.`,
+${analyseAudienceRule(context)}usable_facts: belegte Fakten für diese Seite, je ein Satz. missing_facts: was der Text bräuchte, aber nirgends belegt ist – lieber benennen als später erfinden. assumptions: was du ohne Beleg annimmst.${inventory ? `\n${EXISTING_INVENTORY_RULE}` : ""}`,
     user: join([pageBlock(context), anbieterBlock(context), settingsBlock(context.settings), avatarBlock(context), notesBlock(context)]),
     tool: {
       name: "submit_analyse",
@@ -1141,6 +1277,7 @@ ${analyseAudienceRule(context)}usable_facts: belegte Fakten für diese Seite, je
           usable_facts: { type: "array", items: { type: "string" } },
           missing_facts: { type: "array", items: { type: "string" } },
           assumptions: { type: "array", items: { type: "string" } },
+          ...(inventory ? { existing_inventory: EXISTING_INVENTORY_SCHEMA } : {}),
         },
         required: [
           "intent",
@@ -1242,6 +1379,8 @@ export function normalizeAnalyse(json: unknown, context: ContentPipelineContext)
     usable_facts: strList(r.usable_facts, 40),
     missing_facts: strList(r.missing_facts, 20),
     assumptions: strList(r.assumptions, 20),
+    // Only pages with an existing text get the field; every other page's output stays as it was.
+    ...(inventoriesExistingText(context) ? { existing_inventory: normalizeExistingInventory(r.existing_inventory) } : {}),
   };
 }
 
@@ -1260,11 +1399,13 @@ function seo(context: ContentPipelineContext): ContentStepSpec {
       `Allgemeine Regeln (jeder Seitentyp):\n${general}`,
       `Seitentyp-Vorlage (gilt bei Widerspruch vor den allgemeinen Regeln):\n${pageTypeRules(context)}`,
       QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_SEO_RULE),
       ...clientWishesRules(context),
     ]),
     user: join([
       pageBlock(context),
       outputBlock(context, CONTENT_STEP_ANALYSE, `Analyse (Schritt ${CONTENT_STEP_ANALYSE})`),
+      keptPassagesBlock(context),
       anbieterBlock(context),
       kontaktBlock(context),
       settingsBlock(context.settings),
@@ -1299,12 +1440,14 @@ function faktencheck(context: ContentPipelineContext): ContentStepSpec {
     system: stepSystem(stepInstruction(context, "faktencheck"), context.settings, [
       QUESTION_RULES,
       FAKTENCHECK_QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_FAKTENCHECK_RULE),
       ...faktencheckClientRules(context),
       ...clientWishesRules(context),
     ]),
     user: join([
       pageBlock(context),
       currentTextBlock(context),
+      keptPassagesBlock(context),
       anbieterBlock(context),
       kontaktBlock(context),
       settingsBlock(context.settings),
@@ -1410,10 +1553,15 @@ export function freshnessSendBackBlock(context: Pick<ContentPipelineContext, "fr
 function geo(context: ContentPipelineContext): ContentStepSpec {
   return {
     maxTokens: GEO_MAX_TOKENS,
-    system: geoSystemPrompt(context.settings, stepInstruction(context, "geo"), [QUESTION_RULES, ...clientWishesRules(context)]),
+    system: geoSystemPrompt(context.settings, stepInstruction(context, "geo"), [
+      QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
+      ...clientWishesRules(context),
+    ]),
     user: join([
       pageBlock(context),
       currentTextBlock(context),
+      keptPassagesBlock(context),
       outputBlock(context, CONTENT_STEP_ANALYSE, `Analyse (Schritt ${CONTENT_STEP_ANALYSE}) – Fragen, die der Text abdecken muss`),
       outputBlock(context, CONTENT_STEP_FAKTENCHECK, `Faktencheck (Schritt ${CONTENT_STEP_FAKTENCHECK}) – umsetzen`),
       freshnessSendBackBlock(context),
@@ -1435,10 +1583,15 @@ export const HORMOZI_MAX_TOKENS = TEXT_STEP_MAX_TOKENS;
 function hormozi(context: ContentPipelineContext): ContentStepSpec {
   return {
     maxTokens: HORMOZI_MAX_TOKENS,
-    system: stepSystem(stepInstruction(context, "hormozi"), context.settings, [QUESTION_RULES, ...clientWishesRules(context)]),
+    system: stepSystem(stepInstruction(context, "hormozi"), context.settings, [
+      QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
+      ...clientWishesRules(context),
+    ]),
     user: join([
       pageBlock(context),
       currentTextBlock(context),
+      keptPassagesBlock(context),
       outputBlock(context, CONTENT_STEP_ANALYSE, `Analyse (Schritt ${CONTENT_STEP_ANALYSE}) – hormozi, conversion_goal und usable_facts`),
       anbieterBlock(context),
       kontaktBlock(context),
@@ -1480,10 +1633,15 @@ function normalizeSelfScore(raw: unknown): SelfScore | null {
 function vermenschlichung(context: ContentPipelineContext): ContentStepSpec {
   return {
     maxTokens: TEXT_STEP_MAX_TOKENS,
-    system: stepSystem(stepInstruction(context, "vermenschlichung"), context.settings, [QUESTION_RULES, ...clientWishesRules(context)]),
+    system: stepSystem(stepInstruction(context, "vermenschlichung"), context.settings, [
+      QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
+      ...clientWishesRules(context),
+    ]),
     user: join([
       pageBlock(context),
       currentTextBlock(context),
+      keptPassagesBlock(context),
       anbieterBlock(context),
       settingsBlock(context.settings),
       avatarBlock(context),
@@ -1532,10 +1690,15 @@ function vermenschlichung(context: ContentPipelineContext): ContentStepSpec {
 function lektorat(context: ContentPipelineContext): ContentStepSpec {
   return {
     maxTokens: TEXT_STEP_MAX_TOKENS,
-    system: stepSystem(stepInstruction(context, "lektorat"), context.settings, [QUESTION_RULES, ...clientWishesRules(context)]),
+    system: stepSystem(stepInstruction(context, "lektorat"), context.settings, [
+      QUESTION_RULES,
+      ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
+      ...clientWishesRules(context),
+    ]),
     user: join([
       pageBlock(context),
       currentTextBlock(context),
+      keptPassagesBlock(context),
       anbieterBlock(context),
       settingsBlock(context.settings),
       avatarBlock(context),

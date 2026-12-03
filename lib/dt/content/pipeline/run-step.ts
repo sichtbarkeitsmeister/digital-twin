@@ -30,7 +30,7 @@ import {
   loadContentAvatarRow,
   loadContentZielgruppenAvatars,
 } from "@/lib/dt/content/load-sources";
-import { readAktualitaetProgress, type AktualitaetProgress } from "@/lib/dt/content/freshness";
+import { contentTextKey, readAktualitaetProgress, type AktualitaetProgress } from "@/lib/dt/content/freshness";
 import { avatarFromAgent } from "@/lib/dt/content/mapping";
 import {
   EMPTY_CONTENT_ZIELGRUPPEN,
@@ -58,11 +58,24 @@ import {
 } from "@/lib/dt/content/pipeline/aktualitaet";
 import { ContentLlmError, callContentResearch, callContentTool } from "@/lib/dt/content/pipeline/llm";
 import { extractBlockedStatements } from "@/lib/dt/content/pipeline/blocked";
+import {
+  checkKeptPassages,
+  keepGuardFindings,
+  keepGuardMissCount,
+  keepGuardRetryNote,
+  keptPassageItems,
+  readKeepGuardProgress,
+  type KeepGuardCheck,
+  type KeepGuardProgress,
+  type KeptPassageItems,
+} from "@/lib/dt/content/pipeline/keep-guard";
 import { keepPendingPlaceholders } from "@/lib/dt/content/pipeline/kunde-prueft";
 import { PAGE_FACTS_USAGE_MODE, emptyPageFacts, evaluationSkipReason, pageFactsFromCall, pageFactsPrompt } from "@/lib/dt/content/pipeline/page-facts";
 import { readPageFacts, withoutPageFacts, type ContentPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
 import {
   contentStepSpec,
+  keptPassages,
+  keptPassagesBlock,
   type ContentPipelineContext,
   type ContentStepSpec,
   type FaktencheckOutput,
@@ -84,12 +97,20 @@ import {
   CONTENT_STEP_ANALYSE,
   CONTENT_STEP_ENDABNAHME,
   CONTENT_STEP_FAKTENCHECK,
+  CONTENT_STEP_SEO,
   contentStepDefinition,
   contentStepSkippable,
   type ContentStepDefinition,
 } from "@/lib/dt/content/pipeline/steps";
 import { estimateCostEur, estimateWebSearchCostEur, roundEur } from "@/lib/dt/content/pricing";
-import { ContentTextLimitError, htmlToMarkdown, parseBlocksFromHtml, renderBlocksHtml, type ContentTextBlock } from "@/lib/dt/content/render";
+import {
+  ContentTextLimitError,
+  blocksToPromptText,
+  htmlToMarkdown,
+  parseBlocksFromHtml,
+  renderBlocksHtml,
+  type ContentTextBlock,
+} from "@/lib/dt/content/render";
 import {
   contentDbErrorMessage,
   contentStructureOutline,
@@ -152,6 +173,12 @@ const AKTUALITAET_RESEARCH_MAX_MS = 150_000;
  * research, it waits for the next tick; the research is saved and not paid twice.
  */
 const AKTUALITAET_WRITE_MIN_MS = 100_000;
+/**
+ * The keep-guard's rerun of a whole-text step (`keep-guard.ts`) runs at once only with this much
+ * of the job's budget left. The first answer usually takes most of a tick: then it is saved in the
+ * step row and the next tick reruns with a full slot (`partial`), without paying the first again.
+ */
+const KEEP_GUARD_RERUN_MIN_MS = 150_000;
 
 /**
  * The text the page has today, or null (structure pages, no crawl row): for a page taken over
@@ -375,6 +402,65 @@ function keepPending(output: unknown, context: ContentPipelineContext): unknown 
   return { ...(output as Record<string, unknown>), blocks: kept.blocks };
 }
 
+function outputBlocks(output: unknown): ContentTextBlock[] {
+  const blocks = (output as { blocks?: unknown } | null)?.blocks;
+  return Array.isArray(blocks) ? (blocks as ContentTextBlock[]) : [];
+}
+
+/** What a saved first answer was made from; another text, title, meta or kept passages mean start again. */
+function keepGuardTextKey(context: ContentPipelineContext): string {
+  return contentTextKey([blocksToPromptText(context.blocks), context.title, context.metaDescription, keptPassagesBlock(context)]);
+}
+
+/** The checkable items of the passages the Analyse kept; empty on every page without them. */
+function keepGuardItems(context: ContentPipelineContext): KeptPassageItems[] {
+  return keptPassageItems(keptPassages(context));
+}
+
+/**
+ * The keep-guard's rerun: the step once more with the note what is missing (`keepGuardRetryNote`).
+ * The new answer is kept unless it misses more than the first; a failed call leaves the first.
+ */
+export async function keepGuardRerun(input: {
+  spec: ContentStepSpec;
+  context: ContentPipelineContext;
+  models: string[];
+  timeoutMs: number | undefined;
+  output: unknown;
+  check: KeepGuardCheck;
+  items: readonly KeptPassageItems[];
+  fromScratch: boolean;
+  /** The model works on its first answer (all Claude text steps but the Aktualitätsprüfung). */
+  fromFirstAttempt: boolean;
+  onCall: (call: ModelCall) => Promise<void>;
+  /** Tests hand in a stub; no network. */
+  callTool?: typeof callContentTool;
+}): Promise<{ output: unknown; check: KeepGuardCheck; call: ModelCall | null }> {
+  const { spec, context, check } = input;
+  const note = keepGuardRetryNote(check.missing, input.fromFirstAttempt ? outputBlocks(input.output) : null);
+  let call: ModelCall | null = null;
+  try {
+    call = await (input.callTool ?? callContentTool)({
+      models: input.models,
+      system: spec.system,
+      user: `${spec.user}\n\n${note}`,
+      tool: spec.tool,
+      maxTokens: spec.maxTokens,
+      timeoutMs: input.timeoutMs,
+    });
+    await input.onCall(call);
+    const retried = keepPending(spec.normalize(call.json, context), context);
+    const recheck = checkKeptPassages(input.items, context.blocks, outputBlocks(retried), { fromScratch: input.fromScratch });
+    if (outputBlocks(retried).length > 0 && keepGuardMissCount(recheck.missing) <= keepGuardMissCount(check.missing)) {
+      return { output: retried, check: recheck, call };
+    }
+  } catch (error) {
+    // The first answer stands; what it lacks becomes an open point.
+    console.warn("[content] keep-guard rerun failed:", error instanceof Error ? error.message : error);
+  }
+  return { output: input.output, check, call };
+}
+
 /**
  * One tool call on Claude, plus the step's own second attempt when its `retryHint` asks for
  * one and enough of the budget is left. Both calls are billed; the better-scored output is
@@ -484,16 +570,9 @@ export async function runContentStep(
     return runPageFactsPart({ service, page, def, context, avatarId, models: models[def.tier], timeoutMs });
   }
   const spec = contentStepSpec(step, context);
-  const { output, calls } = await callStep(spec, context, models[def.tier], timeoutMs);
-  const model = calls[calls.length - 1]!.model;
-  const usage = calls.reduce(
-    (sum, call) => ({ inputTokens: sum.inputTokens + call.usage.inputTokens, outputTokens: sum.outputTokens + call.usage.outputTokens }),
-    { inputTokens: 0, outputTokens: 0 },
-  );
-  const costEur = calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), 0);
-
-  for (const call of calls) {
-    await recordLlmUsageEvent(service, {
+  const deadline = Date.now() + (timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS);
+  const recordCall = (call: ModelCall) =>
+    recordLlmUsageEvent(service, {
       organisationId: page.organisation_id,
       userId: page.started_by,
       agentId: avatarId,
@@ -503,7 +582,93 @@ export async function runContentStep(
       inputTokens: call.usage.inputTokens,
       outputTokens: call.usage.outputTokens,
     });
+
+  // Passages the Analyse kept from the existing text: every text step must keep their numbers and
+  // names (`keep-guard.ts`). A first answer saved for the rerun is taken up instead of asked again.
+  const keepItems = def.writesText ? keepGuardItems(context) : [];
+  const guardKey = keepItems.length > 0 ? keepGuardTextKey(context) : "";
+  const resumed = guardKey ? readKeepGuardProgress(steps.find((s) => s.step === step)?.output, guardKey) : null;
+
+  let output: unknown;
+  const calls: ModelCall[] = [];
+  if (resumed) {
+    output = resumed.output;
+  } else {
+    const first = await callStep(spec, context, models[def.tier], timeoutMs);
+    output = first.output;
+    for (const call of first.calls) {
+      calls.push(call);
+      await recordCall(call);
+    }
   }
+  const carried = { inputTokens: resumed?.input_tokens ?? 0, outputTokens: resumed?.output_tokens ?? 0, costEur: resumed?.cost_eur ?? 0 };
+  const totals = () => ({
+    model: calls[calls.length - 1]?.model ?? resumed?.model ?? "",
+    usage: calls.reduce(
+      (sum, call) => ({ inputTokens: sum.inputTokens + call.usage.inputTokens, outputTokens: sum.outputTokens + call.usage.outputTokens }),
+      { inputTokens: carried.inputTokens, outputTokens: carried.outputTokens },
+    ),
+    costEur: calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), carried.costEur),
+    stopReason: lastStopReason(calls) ?? resumed?.stop_reason ?? null,
+  });
+
+  let keepFindings: ContentFinding[] | undefined;
+  if (keepItems.length > 0) {
+    const fromScratch = def.step === CONTENT_STEP_SEO;
+    let check = checkKeptPassages(keepItems, context.blocks, outputBlocks(output), { fromScratch });
+    if (check.lost.length > 0) {
+      const remaining = deadline - Date.now();
+      if (!resumed && remaining < KEEP_GUARD_RERUN_MIN_MS) {
+        // Too little time for a second whole text: the first answer waits in the step row.
+        const sofar = totals();
+        if (!(await pageStillOurs(service, page))) {
+          return { step, halted: true, discarded: true, model: sofar.model, costEur: sofar.costEur };
+        }
+        const progress: KeepGuardProgress = {
+          version: 1,
+          phase: "keep_guard",
+          text_key: guardKey,
+          output,
+          model: sofar.model,
+          input_tokens: sofar.usage.inputTokens,
+          output_tokens: sofar.usage.outputTokens,
+          cost_eur: roundEur(sofar.costEur),
+          stop_reason: sofar.stopReason,
+        };
+        await upsertStep(service, page, step, {
+          status: "pending",
+          output: progress as unknown as Record<string, unknown>,
+          model: sofar.model || null,
+          input_tokens: progress.input_tokens,
+          output_tokens: progress.output_tokens,
+          cost_eur: progress.cost_eur,
+          error: null,
+          stop_reason: sofar.stopReason,
+          finished_at: null,
+        });
+        return { step, halted: false, partial: true, model: sofar.model, costEur: 0 };
+      }
+      const rerun = await keepGuardRerun({
+        spec,
+        context,
+        models: models[def.tier],
+        timeoutMs: resumed ? timeoutMs : remaining,
+        output,
+        check,
+        items: keepItems,
+        fromScratch,
+        fromFirstAttempt: true,
+        onCall: async (call) => {
+          calls.push(call);
+          await recordCall(call);
+        },
+      });
+      output = rerun.output;
+      check = rerun.check;
+    }
+    keepFindings = keepGuardFindings(check.missing, `dem Schritt ${def.name}`);
+  }
+  const { model, usage, costEur, stopReason } = totals();
 
   // „Stoppen“, „Zurücksetzen“ or a new start while the model was answering: the cost is
   // recorded above, the result must not land on a page that is no longer this job's.
@@ -513,7 +678,7 @@ export async function runContentStep(
 
   // The Endabnahme also lists what this text repeats from the other pages (code only).
   const duplicateFindings = def.step === CONTENT_STEP_ENDABNAHME ? await loadDuplicateFindings(service, page) : undefined;
-  const patch = stepPatchFor(def, output, { ...page, knowledge: context.knowledge, duplicateFindings });
+  const patch = stepPatchFor(def, output, { ...page, knowledge: context.knowledge, duplicateFindings, keepGuardFindings: keepFindings });
   const { pagePatch, stepStatus, halted } = patch;
   pagePatch.cost_eur = roundEur(num(page.cost_eur) + costEur);
   const settled = await settleQuestionPlan(service, page, patch, output);
@@ -529,7 +694,7 @@ export async function runContentStep(
     output_tokens: usage.outputTokens + (facts?.output_tokens ?? 0),
     cost_eur: roundEur(costEur + (facts?.cost_eur ?? 0)),
     error: null,
-    stop_reason: lastStopReason(calls),
+    stop_reason: stopReason,
     finished_at: new Date().toISOString(),
   });
   const { error } = await service.from("dt_content_pages").update(pagePatch).eq("id", page.id);
@@ -745,6 +910,8 @@ async function runAktualitaetStep(input: {
   if (!research) throw new ContentLlmError("Die Recherche der Aktualitätsprüfung fehlt. Der Schritt wird erneut versucht.", true);
   let output: AktualitaetOutput;
   let stopReason: string | null = null;
+  const keepItems = keepGuardItems(context);
+  let keepCheck: KeepGuardCheck | null = null;
   if (aktualitaetNeedsNoResult(research)) {
     output = unchangedAktualitaetOutput(context, research);
   } else {
@@ -753,7 +920,33 @@ async function runAktualitaetStep(input: {
     for (const call of calls) await bill(call);
     output = written as AktualitaetOutput;
     stopReason = lastStopReason(calls);
+    if (keepItems.length > 0) {
+      keepCheck = checkKeptPassages(keepItems, context.blocks, output.blocks, { fromScratch: false });
+      // This step changes single statements only, so the rerun is short; without the time for it
+      // the loss is an open point at once (the research is not paid twice for it).
+      if (keepCheck.lost.length > 0 && deadline - Date.now() >= AKTUALITAET_WRITE_MIN_MS) {
+        const rerun = await keepGuardRerun({
+          spec,
+          context,
+          models,
+          timeoutMs: deadline - Date.now(),
+          output,
+          check: keepCheck,
+          items: keepItems,
+          fromScratch: false,
+          fromFirstAttempt: false,
+          onCall: bill,
+        });
+        if (rerun.output !== output && rerun.call) stopReason = rerun.call.stopReason ?? null;
+        output = rerun.output as AktualitaetOutput;
+        keepCheck = rerun.check;
+      }
+    }
   }
+  const keepFindings =
+    keepItems.length > 0
+      ? keepGuardFindings((keepCheck ?? checkKeptPassages(keepItems, context.blocks, output.blocks, { fromScratch: false })).missing, `der ${def.name}`)
+      : undefined;
 
   if (!(await pageStillOurs(service, page))) {
     return { step: def.step, halted: true, discarded: true, model, costEur: progress.cost_eur };
@@ -765,6 +958,7 @@ async function runAktualitaetStep(input: {
     ...page,
     knowledge: context.knowledge,
     faktencheck_findings: Array.isArray(faktencheck?.findings) ? faktencheck.findings : [],
+    keepGuardFindings: keepFindings,
   });
   const { pagePatch, stepStatus, halted, resetFrom } = patch;
   pagePatch.cost_eur = roundEur(num(page.cost_eur) + progress.cost_eur);

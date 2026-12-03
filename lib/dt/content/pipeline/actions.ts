@@ -7,6 +7,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { EMPTY_CONTENT_FRESHNESS } from "@/lib/dt/content/freshness";
+import {
+  applyExistingInventoryDecisions,
+  existingInventoryLockReason,
+  readExistingInventory,
+  type ExistingInventoryDecision,
+} from "@/lib/dt/content/pipeline/existing-inventory";
 import { loadOrgQuestions } from "@/lib/dt/content/org-questions";
 import { loadPageFactsReadiness, type PageFactsReadiness } from "@/lib/dt/content/pipeline/page-facts";
 import { PAGE_FACTS_BLOCKED_CODE, readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
@@ -24,6 +30,8 @@ import {
 import { CONTENT_MAX_BLOCK_HTML, ContentBlockSizeError, htmlToMarkdown, replaceBlockContent, replaceBlockText } from "@/lib/dt/content/render";
 import {
   CONTENT_SKIPPED_RERUN_MESSAGE,
+  contentDbErrorMessage,
+  loadContentSteps,
   rerunStepFor,
   resetContentStepsFrom,
   waitingStepFor,
@@ -362,6 +370,43 @@ export async function editContentMeta(
   }
   const { error } = await service.from("dt_content_pages").update(patch).eq("id", page.id).neq("state", "laeuft");
   if (error) return { ok: false, status: 500, message: error.message };
+  return { ok: true, jobId: null };
+}
+
+export const EXISTING_INVENTORY_MISSING_MESSAGE = "Die Analyse hat den bisherigen Text dieser Seite (noch) nicht eingeteilt.";
+
+/**
+ * „Bestehender Text“: the editor changes what the Analyse decided for passages of the existing
+ * text (keep / rewrite / drop). Only until SEO has run and not while the page runs
+ * (`existingInventoryLockReason`); stored in the Analyse's step row (`existing_inventory`), which
+ * keeps everything else (Faktenauszug, keywords, questions). Unknown passage ids are refused.
+ */
+export async function setExistingInventoryDecisions(
+  service: SupabaseClient,
+  page: ContentPageRow,
+  changes: ReadonlyArray<{ id: string; decision: ExistingInventoryDecision }>,
+): Promise<ActionResult> {
+  const steps = await loadContentSteps(service, page.id);
+  const locked = existingInventoryLockReason(page, steps);
+  if (locked) return { ok: false, status: 409, message: locked };
+  const row = steps.find((s) => s.step === CONTENT_STEP_ANALYSE);
+  const inventory = row && (row.status === "done" || row.status === "waiting") ? readExistingInventory(row.output) : null;
+  if (!row || !inventory) return { ok: false, status: 409, message: EXISTING_INVENTORY_MISSING_MESSAGE };
+  const applied = applyExistingInventoryDecisions(inventory, changes);
+  if (applied.unknown.length > 0) {
+    return { ok: false, status: 400, message: `Diese Passage gibt es nicht (mehr): ${applied.unknown.join(", ")}.` };
+  }
+  if (applied.changed === 0) return { ok: true, jobId: null };
+  const output = { ...(row.output as Record<string, unknown>), existing_inventory: applied.inventory };
+  const { data, error } = await service
+    .from("dt_content_steps")
+    .update({ output })
+    .eq("page_id", page.id)
+    .eq("step", CONTENT_STEP_ANALYSE)
+    .in("status", ["done", "waiting"])
+    .select("id");
+  if (error) return { ok: false, status: 500, message: contentDbErrorMessage(error, "Entscheidungen konnten nicht gespeichert werden") };
+  if (!data?.length) return { ok: false, status: 409, message: EXISTING_INVENTORY_MISSING_MESSAGE };
   return { ok: true, jobId: null };
 }
 

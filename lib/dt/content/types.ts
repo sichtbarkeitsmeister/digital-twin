@@ -5,6 +5,7 @@
 
 import type { ContentZielgruppen } from "@/lib/dt/content/zielgruppen";
 import type { ContentPageFact } from "@/lib/dt/content/pipeline/page-facts-model";
+import type { ExistingInventoryPassage } from "@/lib/dt/content/pipeline/existing-inventory";
 import type { ContactFieldKey, ContactSource, OrgContactData } from "@/lib/dt/contact-data";
 import type { ContentModelSource, ContentModelTier } from "@/lib/dt/content/model-config";
 import type { ContentTextSettings } from "@/lib/dt/content/mapping";
@@ -358,6 +359,15 @@ export type ContentReview = {
     skipped: string | null;
     /** Statements the evaluation blocks („Gesperrt“), as every step gets them. */
     blocked: string[];
+  } | null;
+  /**
+   * „Bestehender Text“: the Analyse's passages of the page's existing text (crawl or Word file),
+   * each with keep / rewrite / drop. Null on pages without one and for Analyses from before.
+   */
+  existing_inventory: {
+    passages: ExistingInventoryPassage[];
+    /** Why the decisions cannot be changed now (SEO has run, the page runs); null while they can. */
+    locked: string | null;
   } | null;
   public: {
     state: ContentPageState;

@@ -733,7 +733,8 @@ assert.equal(analyse.tool.name, "submit_analyse");
 const crawlAnalyse = contentStepSpec(1, context({ source: "crawl", page_role: null, keywords: null, h1_options: [], user_questions: [], ki_prompt: null, internal_link_targets: [] }, { existingText: "Alter Text der Live-Seite" }));
 assert.match(crawlAnalyse.system, /aus dem Crawl, ohne Briefing/);
 assert.match(crawlAnalyse.user, /Hauptkeyword: nicht vorgegeben/);
-assert.match(crawlAnalyse.user, /Bisheriger Text der Seite[\s\S]*unbelegt/);
+assert.match(crawlAnalyse.user, /## Bisheriger Text der Seite \(Live-Website\)\n[\s\S]*mit keep markiert, gelten als belegt[\s\S]*Alles andere gilt nur, wenn es auch in den Anbieterfakten steht\./);
+assert.match(crawlAnalyse.system, /Der bisherige Text ist Quelle: Du inventarisierst ihn in existing_inventory\./);
 assert.match(crawlAnalyse.user, /keine internen Links setzen/);
 
 const seo = contentStepSpec(2, context());

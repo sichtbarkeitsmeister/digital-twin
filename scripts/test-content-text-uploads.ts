@@ -1178,7 +1178,10 @@ async function pipelineTests() {
     } as unknown as ContentPipelineContext;
     const block = pageBlock(context);
     assert.match(block, /Quelle: Bestehender Text aus der hochgeladenen Word-Datei \(Website noch nicht live\) mit Briefing aus der Excel-Seitenstruktur/);
-    assert.match(block, /## Bisheriger Text der Seite \(aus der hochgeladenen Word-Datei \(Website noch nicht live\); nur zur Orientierung\)/);
+    // The Word file is a source now: the Analyse inventories it, kept passages count as belegt.
+    assert.match(block, /## Bisheriger Text der Seite \(aus der hochgeladenen Word-Datei \(Website noch nicht live\)\)\n/);
+    assert.match(block, /Fakten aus Passagen, die die Analyse mit keep markiert, gelten als belegt/);
+    assert.doesNotMatch(block, /nur zur Orientierung/);
     assert.match(block, /# Implantate in Krefeld/);
     assert.doesNotMatch(block, /Live-URL|Live-Website|Crawl/);
     const crawlBlock = pageBlock({ ...context, page: { ...context.page, source: "crawl", url: "https://x.de/a" } });

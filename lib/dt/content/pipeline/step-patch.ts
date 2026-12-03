@@ -32,6 +32,7 @@ import {
 import type { AktualitaetOutput } from "@/lib/dt/content/pipeline/aktualitaet";
 import { contentGapQuestions, findContentGaps } from "@/lib/dt/content/pipeline/gaps";
 import { ContentLlmError } from "@/lib/dt/content/pipeline/llm";
+import { isKeepGuardFinding, withKeepGuardFindings } from "@/lib/dt/content/pipeline/keep-guard";
 import { isKeptFinding, type ContentQuestionStop } from "@/lib/dt/content/pipeline/question-stop";
 import {
   CONTENT_HERO_BLOCK_ID,
@@ -346,6 +347,12 @@ export type StepPatchCurrent = {
   duplicateFindings?: readonly ContentFinding[];
   /** The page's stop; its `kept` points („So lassen“) are never listed again. */
   question_stop?: Pick<ContentQuestionStop, "kept">;
+  /**
+   * A text step on a page whose Analyse kept passages of the existing text: what the keep-guard
+   * still misses after this step (`keep-guard.ts`), as open points. They replace the guard's
+   * earlier ones; empty when everything is there. Absent on every other page and step.
+   */
+  keepGuardFindings?: readonly ContentFinding[];
 };
 
 /**
@@ -378,7 +385,8 @@ export function stepPatchFor(
     case CONTENT_STEP_FAKTENCHECK: {
       const out = output as FaktencheckOutput;
       plan = collectQuestions(pagePatch, parseBlocksFromHtml(current.html), { step: def.step, modelQuestions: out.questions, current });
-      pagePatch.findings = withOverflow(out.findings, plan);
+      // A kept passage the SEO text lacks stays an open point; GEO's check decides anew.
+      pagePatch.findings = [...withOverflow(out.findings, plan), ...(current.findings ?? []).filter(isKeepGuardFinding)];
       // The only early stop: the page's main topic itself is in doubt.
       if (plan.grundlegend) {
         pagePatch.state = "braucht_sie";
@@ -457,6 +465,12 @@ export function stepPatchFor(
         }
       }
     }
+  }
+  // The keep-guard's check of this text replaces its earlier open points (the latest text counts).
+  if (def.writesText && current.keepGuardFindings && typeof pagePatch.html === "string") {
+    const base = (pagePatch.findings as ContentFinding[] | undefined) ?? [...(current.findings ?? [])];
+    const next = withKeepGuardFindings(base, current.keepGuardFindings);
+    if (pagePatch.findings !== undefined || next.length !== base.length || next.some((f, i) => f !== base[i])) pagePatch.findings = next;
   }
   // A text without an H1 is reported, never repaired by promoting another heading.
   if (def.writesText && typeof pagePatch.html === "string") {

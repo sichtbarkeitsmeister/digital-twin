@@ -5,6 +5,7 @@
  */
 
 import { aktualitaetProgressLabel } from "@/lib/dt/content/freshness";
+import { keepGuardProgressLabel } from "@/lib/dt/content/pipeline/keep-guard";
 import { rephraseProgressLabel } from "@/lib/dt/content/pipeline/rephrase";
 import {
   CONTENT_STEP_COUNT,
@@ -99,9 +100,11 @@ export function describeRunningPage(
 
   if (!verdict || verdict.kind === "running") {
     // Watermark Entfernung reports how many sections are rewritten, the Aktualitätsprüfung that
-    // its web research is done, so a long step does not look stuck.
+    // its web research is done, a text step that it reruns for lost kept content, so a long step does not look stuck.
     const row = steps?.find((s) => s.step === current && (s.status === "running" || s.status === "pending"));
-    const progress = row ? (rephraseProgressLabel(row.output) ?? aktualitaetProgressLabel(row.output)) : null;
+    const progress = row
+      ? (rephraseProgressLabel(row.output) ?? aktualitaetProgressLabel(row.output) ?? keepGuardProgressLabel(row.output))
+      : null;
     return progress && plain.endsWith("läuft") ? `${plain} (${progress})` : plain;
   }
 
