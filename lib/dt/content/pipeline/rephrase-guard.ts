@@ -31,12 +31,13 @@ function markers(text: string): string[] {
   return [...text.matchAll(MARKER_RE)].map((m) => m[0].replace(/\s+/g, " ").trim());
 }
 
-/** Digits without their separators: „1.500“ and „1500“ are the same number. */
-function numbers(text: string): string[] {
+/** Digits without their separators: „1.500“ and „1500“ are the same number. Also the keep-guard's. */
+export function numbers(text: string): string[] {
   return (text.replace(MARKER_RE, " ").match(NUMBER_RE) ?? []).map((n) => n.replace(/[.,]/g, ""));
 }
 
-function brands(text: string): string[] {
+/** Brand-like words (all capitals, or a capital inside the word), each once. Also the keep-guard's. */
+export function brands(text: string): string[] {
   return [...new Set(text.replace(MARKER_RE, " ").match(BRAND_RE) ?? [])];
 }
 

@@ -40,6 +40,9 @@ import {
   type ContentPipelineContext,
   type ContentStepSpec,
   type TextOutput,
+  KEPT_PASSAGES_KEEP_RULE,
+  keptPassagesBlock,
+  keptPassagesRules,
 } from "@/lib/dt/content/pipeline/prompts";
 import { CONTENT_STEP_ANALYSE } from "@/lib/dt/content/pipeline/steps";
 import { blocksToPromptText, escapeHtml, normalizeBlocks, type ContentTextBlock } from "@/lib/dt/content/render";
@@ -122,10 +125,15 @@ function todayText(now: Date): string {
 }
 
 /** Same system prompt for both calls, so the instruction and the rules never differ between them. */
-export function aktualitaetSystemPrompt(context: ContentPipelineContext): string {
+/**
+ * System prompt of both calls. The result call (`keptPassages`) also gets the locked rule for the
+ * passages the Analyse kept from the existing text; the research call never sees those passages.
+ */
+export function aktualitaetSystemPrompt(context: ContentPipelineContext, options: { keptPassages?: boolean } = {}): string {
   return stepSystem(stepInstruction(context, "aktualitaet"), context.settings, [
     AKTUALITAET_RULES,
     DT_WEB_RESEARCH_INSTRUCTIONS,
+    ...(options.keptPassages ? keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE) : []),
     ...clientWishesRules(context),
   ]);
 }
@@ -273,11 +281,12 @@ export function aktualitaetWriteSpec(
   const protocol = research.text.trim();
   return {
     maxTokens: AKTUALITAET_MAX_TOKENS,
-    system: aktualitaetSystemPrompt(context),
+    system: aktualitaetSystemPrompt(context, { keptPassages: true }),
     user: joinPromptParts([
       pageBlock(context),
       `## Heute\n${todayText(now)}`,
       currentTextBlock(context),
+      keptPassagesBlock(context),
       `## Prüfprotokoll der Websuche (Recherche dieses Schritts)\n${protocol ? protocol.slice(0, MAX_PROTOCOL_CHARS) : "(leer)"}`,
       sourcesBlock(research.sources),
       anbieterBlock(context),

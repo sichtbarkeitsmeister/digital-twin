@@ -31,6 +31,7 @@ import { DtContentQuestionsPanel } from "@/components/dt/content/dt-content-ques
 import { DtContentStatusBadge } from "@/components/dt/content/dt-content-status-badge";
 import { DtContentMetaFields } from "@/components/dt/content/dt-content-meta-fields";
 import { DtContentPageFactsDialog } from "@/components/dt/content/dt-content-page-facts-dialog";
+import { DtContentExistingInventory } from "@/components/dt/content/dt-content-existing-inventory";
 import { DtContentTextFrame, type TextFrameEdit } from "@/components/dt/content/dt-content-text-frame";
 import { DtContentZielgruppenPanel, type ContentZielgruppeOption } from "@/components/dt/content/dt-content-zielgruppen-panel";
 import { CLIENT_WISHES_TEXT_MAX } from "@/lib/dt/content/client-wishes";
@@ -44,6 +45,7 @@ import {
   type ContentPageType,
 } from "@/lib/dt/content/page-types";
 import { PAGE_FACTS_BLOCKED_CODE, pageFactsMissingReason } from "@/lib/dt/content/pipeline/page-facts-model";
+import type { ExistingInventoryDecision } from "@/lib/dt/content/pipeline/existing-inventory";
 import { CONTENT_STEP_AKTUALITAET, CONTENT_STEP_COUNT } from "@/lib/dt/content/pipeline/steps";
 import {
   CONTENT_APPROVE_OPEN_ITEMS_CONFIRM,
@@ -217,6 +219,16 @@ export function DtContentPageDrawer(props: {
   const skipQueues = useRef(new Map<string, ReturnType<typeof createLatestWinsQueue<string[], Awaited<ReturnType<typeof contentApi<ContentPagePatchResult>>>>>>());
   /** How many switch changes are still on their way to the server (for the small „Speichert …“). */
   const [skipSaving, setSkipSaving] = useState(0);
+  /** „Bestehender Text“: the decisions save through one queue per page as well; the newest list wins. */
+  const inventoryQueues = useRef(
+    new Map<
+      string,
+      ReturnType<
+        typeof createLatestWinsQueue<Array<{ id: string; decision: ExistingInventoryDecision }>, Awaited<ReturnType<typeof contentApi<{ review: ContentReview }>>>>
+      >
+    >(),
+  );
+  const [inventorySaving, setInventorySaving] = useState(0);
 
   const loadReview = useCallback(async () => {
     if (!base) return;
@@ -693,7 +705,36 @@ export function DtContentPageDrawer(props: {
 
   /** Before something starts that reads the switches (a run): wait until every switch change has reached the server. */
   async function settleSkipSteps() {
-    if (base) await skipQueues.current.get(base)?.idle();
+    if (base) await Promise.all([skipQueues.current.get(base)?.idle(), inventoryQueues.current.get(base)?.idle()]);
+  }
+
+  /**
+   * „Bestehender Text“: one passage's decision changed (Übernehmen / Neu schreiben / Weglassen).
+   * The switch moves at once; all decisions go to the server, the newest list wins. Only offered
+   * until SEO has run; a refusal reloads the server's truth.
+   */
+  async function changeInventoryDecision(id: string, decision: ExistingInventoryDecision) {
+    const inventory = review?.existing_inventory;
+    if (!base || !inventory || inventory.locked) return;
+    const passages = inventory.passages.map((p) => (p.id === id ? { ...p, decision } : p));
+    setReview((r) => (r?.existing_inventory ? { ...r, existing_inventory: { ...r.existing_inventory, passages } } : r));
+    let queue = inventoryQueues.current.get(base);
+    if (!queue) {
+      queue = createLatestWinsQueue((decisions: Array<{ id: string; decision: ExistingInventoryDecision }>) =>
+        contentApi<{ review: ContentReview }>(`${base}/inventory`, { method: "PATCH", body: { organisationId, decisions } }),
+      );
+      inventoryQueues.current.set(base, queue);
+    }
+    setInventorySaving((n) => n + 1);
+    const res = await queue.enqueue(passages.map((p) => ({ id: p.id, decision: p.decision })));
+    setInventorySaving((n) => n - 1);
+    if (baseRef.current !== base || res === null) return;
+    if (!res.ok) {
+      toast.error(res.message);
+      void loadReview();
+      return;
+    }
+    setReview(res.data.review);
   }
 
   /** „Zusätzliche Hinweise für diese Seite“: saved at once; the next step that runs reads them. */
@@ -1169,6 +1210,15 @@ export function DtContentPageDrawer(props: {
                           ) : null}
                         </div>
                       </details>
+                    ) : null}
+
+                    {review.existing_inventory ? (
+                      <DtContentExistingInventory
+                        key={review.name}
+                        inventory={review.existing_inventory}
+                        saving={inventorySaving > 0}
+                        onChange={(id, decision) => void changeInventoryDecision(id, decision)}
+                      />
                     ) : null}
 
                     <details className="group rounded-dt border border-sbkm-navy/10 bg-white/70 dark:border-white/10 dark:bg-white/[0.04]">

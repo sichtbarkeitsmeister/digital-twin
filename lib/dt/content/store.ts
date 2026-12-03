@@ -6,6 +6,7 @@
 
 import { kundePrueftQuestionsInNotes } from "@/lib/dt/content/pipeline/kunde-prueft";
 import { pageFactsSummary, readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import { reviewExistingInventory } from "@/lib/dt/content/pipeline/existing-inventory";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
@@ -1711,6 +1712,7 @@ export function buildReview(
     skip_steps: page.skip_steps,
     steps: stepList(steps, page),
     page_facts: reviewPageFacts(steps),
+    existing_inventory: reviewExistingInventory(page, steps),
     actions: pageActions(page),
   };
 }

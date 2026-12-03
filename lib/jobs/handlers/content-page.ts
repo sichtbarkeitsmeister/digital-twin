@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { interruptedStepMessage } from "@/lib/dt/content/job-state";
 import { CONTENT_STOP_REASON_TIMEOUT, CONTENT_TIMEOUT_FINAL_MESSAGE, ContentLlmError } from "@/lib/dt/content/pipeline/llm";
+import { pageHasExistingText } from "@/lib/dt/content/pipeline/existing-inventory";
 import { readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
 import { questionStopDue, reviewStopDue } from "@/lib/dt/content/pipeline/question-stop";
 import {
@@ -264,6 +265,9 @@ export async function runContentPageSteps(input: {
             : def?.step === CONTENT_STEP_ANALYSE && !readPageFacts(steps.find((s) => s.step === next)?.output)
               ? // The Faktenauszug reads all conversations before the Analyse: a long call.
                 FULL_TEXT_STEP_MS
+              : def?.step === CONTENT_STEP_ANALYSE && pageHasExistingText(page)
+                ? // With the inventory of the existing text the Analyse writes about as much as a page text.
+                  FULL_TEXT_STEP_MS
               : def?.writesText && def.step !== CONTENT_STEP_AKTUALITAET
               ? FULL_TEXT_STEP_MS
               : def?.step === CONTENT_STEP_AKTUALITAET || (def != null && LONG_CHECK_STEPS.has(def.step))

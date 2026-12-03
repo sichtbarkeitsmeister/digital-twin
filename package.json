@@ -115,6 +115,7 @@
     "test:content-step-budgets": "tsx scripts/test-content-step-budgets.ts",
     "test:content-model-params": "tsx scripts/test-content-model-params.ts",
     "test:content-analyse-prompt": "tsx scripts/test-content-analyse-prompt.ts",
+    "test:content-existing-inventory": "tsx scripts/test-content-existing-inventory.ts",
     "test:text-tools-geo": "tsx scripts/test-text-tools-geo.ts",
     "test:text-tools-hormozi": "tsx scripts/test-text-tools-hormozi.ts",
     "test:text-tools-seo": "tsx scripts/test-text-tools-seo.ts",
