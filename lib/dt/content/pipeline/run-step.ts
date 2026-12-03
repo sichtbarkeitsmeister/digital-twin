@@ -825,7 +825,11 @@ async function runAktualitaetStep(input: {
     input.steps.find((s) => s.step === def.step)?.output,
     aktualitaetTextKey(context),
   );
-  const models = (await loadContentModelConfig(service))[def.tier];
+  const modelConfig = await loadContentModelConfig(service);
+  const models = modelConfig[def.tier];
+  // The web research runs on the Analyse's model (`content_analyse_model`, else the write model);
+  // the result call that rewrites the text stays on the step's tier.
+  const researchModels = modelConfig.analyse;
   let model = progress.models[progress.models.length - 1] ?? models[0] ?? "";
 
   const bill = async (call: { model: string; usage: { inputTokens: number; outputTokens: number }; web?: { webSearchRequests: number; webFetchRequests: number } }) => {
@@ -869,7 +873,7 @@ async function runAktualitaetStep(input: {
     let result: Awaited<ReturnType<typeof callContentResearch>>;
     try {
       result = await callContentResearch({
-        models,
+        models: researchModels,
         system: prompt.system,
         user: prompt.user,
         maxTokens: prompt.maxTokens,

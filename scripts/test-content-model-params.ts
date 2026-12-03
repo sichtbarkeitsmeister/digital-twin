@@ -2,7 +2,9 @@
  * Texte on Claude Sonnet 5.5: the request carries `thinking: between_tools` (the model thinks
  * by default and the thinking counts toward max_tokens) and an output budget 1.35× the one sized
  * for Sonnet 4.6 (the newer tokenizer). Both only for Sonnet 5.5: a fallback to Sonnet 4.6 gets
- * the request as before, since every other model rejects `between_tools`. The cost column prices
+ * the request as before, since every other model rejects `between_tools`. Claude Opus 5.5 (the
+ * Analyse model when `content_analyse_model` says so) always thinks: no thinking field, 1.35× plus
+ * 16,000 tokens for the thinking, capped at 64,000. The cost column prices
  * Sonnet 5.x and Opus 5.5 at their own rates. Stub client; no network, no model.
  * Run: npm run test:content-model-params
  */
@@ -51,7 +53,12 @@ const notFound = () => apiError(404, "not_found_error", "model: claude-sonnet-5-
 // --- what each model gets -------------------------------------------------------------------------
 {
   assert.deepEqual(contentModelParams("claude-sonnet-4-6", 12_000), { maxTokens: 12_000 }, "Sonnet 4.6: unchanged, no thinking field");
-  assert.deepEqual(contentModelParams("claude-opus-5-5", 12_000), { maxTokens: 12_000 }, "other 5.x models: unchanged (not covered here)");
+  assert.deepEqual(contentModelParams("claude-opus-5", 12_000), { maxTokens: 12_000 }, "other 5.x models: unchanged (not covered here)");
+  // Opus 5.5 always thinks (adaptive) and rejects `disabled` / `between_tools`: no thinking field,
+  // 1.35× for the tokenizer plus 16,000 for the thinking.
+  assert.deepEqual(contentModelParams("claude-opus-5-5", 6_000), { maxTokens: 24_100 }, "the Analyse's 6,000 become 24,100");
+  assert.deepEqual(contentModelParams("claude-opus-5-5", 8_000), { maxTokens: 26_800 }, "the Faktenauszug's / research's 8,000 become 26,800");
+  assert.equal(contentModelParams("claude-opus-5-5", 16_000).maxTokens, 37_600, "the Analyse with inventory");
   const sonnet55 = contentModelParams("claude-sonnet-5-5", 12_000);
   assert.equal(sonnet55.maxTokens, 16_200, "the Lektorat's 12,000 become 16,200");
   assert.deepEqual(sonnet55.thinking, { type: "between_tools" });
@@ -102,6 +109,41 @@ async function toolCalls() {
   assert.equal(plain.length, 1);
   assert.equal(plain[0]!.max_tokens, 6_000);
   assert.equal("thinking" in plain[0]!, false);
+  // Opus 5.5 (the Analyse model): refuses the forced tool_choice like Sonnet 5.5; the retry
+  // with `auto` keeps its budget and sends no thinking field (adaptive is its default).
+  const opus: Body[] = [];
+  const viaOpus = await callContentTool({
+    models: ["claude-opus-5-5", "claude-sonnet-5-5"],
+    system: "s",
+    user: "u",
+    tool: TOOL,
+    maxTokens: 6_000,
+    anthropic: stubClient([apiError(400, "invalid_request_error", 'tool_choice: type "tool" and "any" are not supported for this model.'), toolAnswer()], opus),
+  });
+  assert.equal(viaOpus.model, "claude-opus-5-5");
+  assert.deepEqual(opus.map((b) => [b.model, b.max_tokens, b.tool_choice?.type, "thinking" in b]), [
+    ["claude-opus-5-5", 24_100, "tool", false],
+    ["claude-opus-5-5", 24_100, "auto", false],
+  ]);
+
+  // A budget that would pass what the model can write is capped at 64,000.
+  const big: Body[] = [];
+  await callContentTool({ models: ["claude-opus-5-5"], system: "s", user: "u", tool: TOOL, maxTokens: 40_000, anthropic: stubClient([toolAnswer()], big) });
+  assert.equal(big[0]!.max_tokens, 64_000);
+
+  // Opus 5.5 not available (404): the fallback Sonnet 5.5 gets its own settings.
+  const opusGone: Body[] = [];
+  const toSonnet = await callContentTool({
+    models: ["claude-opus-5-5", "claude-sonnet-5-5"],
+    system: "s",
+    user: "u",
+    tool: TOOL,
+    maxTokens: 6_000,
+    anthropic: stubClient([apiError(404, "not_found_error", "model: claude-opus-5-5"), toolAnswer()], opusGone),
+  });
+  assert.equal(toSonnet.model, "claude-sonnet-5-5");
+  assert.equal(opusGone[1]!.max_tokens, 8_100);
+  assert.deepEqual(opusGone[1]!.thinking, { type: "between_tools" });
   console.log("tool calls: ok");
 }
 
@@ -120,6 +162,14 @@ async function researchCalls() {
     assert.equal(body.max_tokens, 5_400);
     assert.deepEqual(body.thinking, { type: "between_tools" });
   }
+
+  // On Opus 5.5 (the Analyse model also runs the research): every round with the thinking room.
+  const opus: Body[] = [];
+  await callContentResearch({ models: ["claude-opus-5-5"], system: "s", user: "u", maxTokens: 8_000, timeoutMs: 30_000, anthropic: stubClient([paused, done], opus) });
+  assert.deepEqual(opus.map((b) => [b.model, b.max_tokens, "thinking" in b]), [
+    ["claude-opus-5-5", 26_800, false],
+    ["claude-opus-5-5", 26_800, false],
+  ]);
   console.log("research calls: ok");
 }
 

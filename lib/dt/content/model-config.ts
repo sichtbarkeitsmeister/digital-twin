@@ -2,9 +2,11 @@
  * Which Claude model the content pipeline uses, and where that comes from.
  *
  * Order of precedence (first non-empty wins):
- *   1. `app_settings` rows `content_model` / `content_check_model` (change at runtime, no deploy)
- *   2. env `ANTHROPIC_DT_CONTENT_MODEL` / `ANTHROPIC_DT_CONTENT_CHECK_MODEL`
- *   3. the defaults below
+ *   1. `app_settings` rows `content_model` / `content_check_model` / `content_analyse_model`
+ *      (change at runtime, no deploy)
+ *   2. env `ANTHROPIC_DT_CONTENT_MODEL` / `ANTHROPIC_DT_CONTENT_CHECK_MODEL` /
+ *      `ANTHROPIC_DT_CONTENT_ANALYSE_MODEL`
+ *   3. the defaults below; check and analyse take the write model
  *
  * The API key is `ANTHROPIC_DT_CONTENT_API_KEY` only. It does not fall back to `ANTHROPIC_API_KEY`,
  * so Texte spend stays its own line in the Anthropic console. Server env, never NEXT_PUBLIC_.
@@ -37,21 +39,29 @@ const CONTENT_MODEL_FALLBACKS = [
 export const CONTENT_MODEL_ENV = {
   write: "ANTHROPIC_DT_CONTENT_MODEL",
   check: "ANTHROPIC_DT_CONTENT_CHECK_MODEL",
+  analyse: "ANTHROPIC_DT_CONTENT_ANALYSE_MODEL",
 } as const;
 
 export const CONTENT_MODEL_SETTING_KEYS = {
   write: "content_model",
   check: "content_check_model",
+  analyse: "content_analyse_model",
 } as const;
 
+/** `"write" | "check" | "analyse"` */
 export type ContentModelTier = keyof typeof CONTENT_MODEL_ENV;
 export type ContentModelSource = "app_settings" | "env" | "default";
 
 export type ContentModelConfig = {
-  /** Writing steps: Analyse, SEO, GEO, Hormozi, Vermenschlichung. */
+  /** Writing steps: SEO, GEO, Aktualitätsprüfung, Hormozi, Vermenschlichung. */
   write: string[];
   /** Checking steps: Faktencheck, Lektorat, Endabnahme. Same as `write` unless set. */
   check: string[];
+  /**
+   * The Analyse with its Faktenauszug, and the web research of the Aktualitätsprüfung.
+   * Same as `write` unless set, so without the setting nothing changes.
+   */
+  analyse: string[];
   source: Record<ContentModelTier, ContentModelSource>;
 };
 
@@ -84,10 +94,12 @@ export function resolveContentModels(
     source: "default",
   });
   const check = pick(overrides.check, env[CONTENT_MODEL_ENV.check], write);
+  const analyse = pick(overrides.analyse, env[CONTENT_MODEL_ENV.analyse], write);
   return {
     write: uniqueModels([write.value, ...CONTENT_MODEL_FALLBACKS]),
     check: uniqueModels([check.value, ...CONTENT_MODEL_FALLBACKS]),
-    source: { write: write.source, check: check.source },
+    analyse: uniqueModels([analyse.value, ...CONTENT_MODEL_FALLBACKS]),
+    source: { write: write.source, check: check.source, analyse: analyse.source },
   };
 }
 
