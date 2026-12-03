@@ -3,19 +3,37 @@
  * (thirteen sections for the whole company); what a workshop said about one Leistung rarely
  * reached the page about it. Now one call before the Analyse reads all conversations and keeps
  * what they say about this page's topic; the excerpt is stored in the Analyse's step row and is
- * part of the Anbieterfakten block of every step. In-memory database; no network, no model.
+ * part of the Anbieterfakten block of every step. Before the Analyse has made it, a start that
+ * would write the page without it (evaluation missing, not approved or outdated) is refused
+ * until „Trotzdem starten“; the page window warns when a page went on without it.
+ * In-memory database; no network, no model.
  * Run: npm run test:content-page-facts
  */
 import assert from "node:assert/strict";
 
 import { EMPTY_CONTENT_FRESHNESS } from "../lib/dt/content/freshness";
+import { startContentRun, type enqueuePageJob } from "../lib/dt/content/pipeline/actions";
 import { ContentLlmError, type callContentTool } from "../lib/dt/content/pipeline/llm";
 import { BLOCKED_MARKERS, blockedBlock, blockedMarkerOf, extractBlockedStatements } from "../lib/dt/content/pipeline/blocked";
-import { PAGE_FACTS_SYSTEM, PAGE_FACTS_TOOL, PAGE_FACTS_USAGE_MODE, pageFactsCorpus, pageFactsPrompt } from "../lib/dt/content/pipeline/page-facts";
 import {
+  PAGE_FACTS_NO_CONVERSATIONS_WARNING,
+  PAGE_FACTS_SYSTEM,
+  PAGE_FACTS_TOOL,
+  PAGE_FACTS_USAGE_MODE,
+  emptyPageFacts,
+  evaluationSkipReason,
+  loadPageFactsReadiness,
+  pageFactsCorpus,
+  pageFactsPrompt,
+  pageFactsReadiness,
+  type PageFactsReadiness,
+} from "../lib/dt/content/pipeline/page-facts";
+import {
+  PAGE_FACTS_BLOCKED_CODE,
   PAGE_FACTS_MAX,
   normalizePageFactLists,
   pageFactsBlock,
+  pageFactsMissingReason,
   pageFactsSummary,
   readPageFacts,
   withoutPageFacts,
@@ -278,11 +296,14 @@ const transcript = (n: number) => ({
 
 type ToolCall = typeof callContentTool;
 
-async function firstPart(input: { transcripts: number; callTool: ToolCall; evaluation?: "approved" | "proposed" | "stale" | "none" }) {
+type EvaluationState = "approved" | "proposed" | "stale" | "none";
+
+/** The organisation's conversations and, unless „none“, its evaluation in the given state. */
+async function workshopDb(input: { transcripts: number; evaluation?: EvaluationState; steps?: Record<string, unknown>[]; page?: ContentPageRow }) {
   const transcripts = Array.from({ length: input.transcripts }, (_, i) => transcript(i + 1));
   const db = new FakeDb({
-    dt_content_pages: [pageRow() as unknown as Record<string, unknown>],
-    dt_content_steps: [{ page_id: PAGE_ID, organisation_id: ORG, step: 1, name: "Analyse", status: "running" }],
+    dt_content_pages: [(input.page ?? pageRow()) as unknown as Record<string, unknown>],
+    dt_content_steps: input.steps ?? [{ page_id: PAGE_ID, organisation_id: ORG, step: 1, name: "Analyse", status: "running" }],
     dt_meeting_transcripts: transcripts,
     dt_llm_usage_events: [],
   });
@@ -305,6 +326,11 @@ async function firstPart(input: { transcripts: number; callTool: ToolCall; evalu
       },
     ];
   }
+  return db;
+}
+
+async function firstPart(input: { transcripts: number; callTool: ToolCall; evaluation?: EvaluationState }) {
+  const db = await workshopDb(input);
   const outcome = await runPageFactsPart({
     service: db.service, page: pageRow(), def: contentStepDefinition(1)!, context: context(), avatarId: null,
     models: ["claude-sonnet-4-6"], timeoutMs: 200_000, callTool: input.callTool,
@@ -382,7 +408,135 @@ async function runnerTests() {
   console.log("first part of the Analyse: ok");
 }
 
-runnerTests()
+// --- the check before a page starts ---------------------------------------------------------------
+function readinessTests() {
+  // Conversations, but no approved and current evaluation: the start asks first.
+  for (const status of ["empty", "proposed", "stale"] as const) {
+    assert.deepEqual(pageFactsReadiness({ sources: 2, status, loadError: null }), { level: "block", message: evaluationSkipReason(status) }, status);
+  }
+  // No conversations: the page runs without the excerpt, and the start says so.
+  assert.deepEqual(pageFactsReadiness({ sources: 0, status: "empty", loadError: null }), { level: "warn", message: PAGE_FACTS_NO_CONVERSATIONS_WARNING });
+  assert.equal(PAGE_FACTS_NO_CONVERSATIONS_WARNING, "Keine Kundengespräche hochgeladen: Die Texte entstehen ohne Faktenauszug aus den Gesprächen.");
+  // The conversations could not be read: a warning with the reason, never a block.
+  const loadError = "Die Gespräche konnten nicht gelesen werden: timeout";
+  assert.deepEqual(pageFactsReadiness({ sources: 0, status: "empty", loadError }), { level: "warn", message: loadError }, "the reason, not „keine Gespräche“");
+  assert.deepEqual(pageFactsReadiness({ sources: 3, status: "approved", loadError }), { level: "warn", message: loadError });
+  // Approved and current: nothing to say.
+  assert.deepEqual(pageFactsReadiness({ sources: 3, status: "approved", loadError: null }), { level: "ok", message: null });
+  console.log("start readiness: ok");
+}
+
+function missingReasonTests() {
+  const facts = (patch: Partial<ContentPageFacts>): ContentPageFacts => ({ ...emptyPageFacts({ conversations: 2 }), ...patch });
+  const skip = evaluationSkipReason("proposed")!;
+  assert.equal(pageFactsMissingReason(null), null, "not started");
+  assert.equal(pageFactsMissingReason(facts({ skipped: skip })), skip);
+  assert.equal(pageFactsMissingReason(facts({ error: "prompt is too long" })), "prompt is too long");
+  assert.equal(pageFactsMissingReason(facts({})), "In den Gesprächen steht nichts zum Thema dieser Seite.");
+  assert.equal(pageFactsMissingReason(facts({ conversations: 0 })), null, "no conversations: nothing was missed");
+  assert.equal(pageFactsMissingReason(facts({ facts: [{ fact: "Ein Flügel kostet ab 480 Euro.", topic: "Preis", source: "Gespräch 1", quote: "" }] })), null);
+  console.log("page window warning: ok");
+}
+
+async function startTests() {
+  const startable = (patch: Partial<ContentPageRow> = {}): ContentPageRow => ({ ...pageRow(), state: "in_arbeit", job_id: null, ...patch });
+  const analyseRow = (status: string, output: unknown = null) => ({ page_id: PAGE_ID, organisation_id: ORG, step: 1, name: "Analyse", status, output });
+  const enqueued: string[] = [];
+  const enqueue: typeof enqueuePageJob = async (_service, page) => {
+    enqueued.push(page.id);
+    return { ok: true, jobId: JOB_ID };
+  };
+
+  // Conversations, evaluation not approved, Analyse not run yet: refused with the code, nothing changes.
+  for (const evaluation of ["proposed", "stale", "none"] as const) {
+    enqueued.length = 0;
+    const db = await workshopDb({ transcripts: 2, evaluation, steps: [analyseRow("error")] });
+    const refused = await startContentRun(db.service, startable(), "u1", undefined, { enqueue });
+    assert.equal(refused.ok, false, evaluation);
+    if (refused.ok) throw new Error("unreachable");
+    assert.deepEqual([refused.status, refused.code], [409, PAGE_FACTS_BLOCKED_CODE], evaluation);
+    assert.equal(refused.message, evaluationSkipReason(evaluation === "none" ? "empty" : evaluation));
+    assert.deepEqual(enqueued, [], "no job");
+    assert.equal(db.rows("dt_content_steps")[0]!.status, "error", "the error row stays until a start goes through");
+  }
+
+  // „Trotzdem starten“: the same page with force runs, and the evaluation is not read again.
+  enqueued.length = 0;
+  const forcedDb = await workshopDb({ transcripts: 2, evaluation: "proposed", steps: [analyseRow("error")] });
+  let reads = 0;
+  const counted = async (): Promise<PageFactsReadiness> => {
+    reads += 1;
+    return pageFactsReadiness({ sources: 2, status: "proposed", loadError: null });
+  };
+  const forced = await startContentRun(forcedDb.service, startable(), "u1", true, { enqueue, readiness: counted });
+  assert.deepEqual(forced, { ok: true, jobId: JOB_ID });
+  assert.deepEqual([enqueued, reads], [[PAGE_ID], 0]);
+  assert.equal(forcedDb.rows("dt_content_steps")[0]!.status, "pending", "the error row goes back to pending as before");
+
+  // A page that was never started (no step rows) is checked as well.
+  enqueued.length = 0;
+  const fresh = await workshopDb({ transcripts: 2, evaluation: "stale", steps: [] });
+  const freshRefused = await startContentRun(fresh.service, startable({ state: "nicht_begonnen" }), "u1", false, { enqueue });
+  assert.equal(freshRefused.ok === false && freshRefused.code, PAGE_FACTS_BLOCKED_CODE);
+  assert.deepEqual(enqueued, []);
+
+  // Once the Analyse is done (or skipped), the start does not ask: the evaluation is not even read.
+  for (const status of ["done", "skipped"]) {
+    enqueued.length = 0;
+    reads = 0;
+    const db = await workshopDb({ transcripts: 2, evaluation: "proposed", steps: [analyseRow(status, { page_facts: emptyPageFacts({ conversations: 2 }) })] });
+    const started = await startContentRun(db.service, startable(), "u1", false, { enqueue, readiness: counted });
+    assert.deepEqual(started, { ok: true, jobId: JOB_ID }, status);
+    assert.deepEqual([enqueued, reads], [[PAGE_ID], 0], status);
+  }
+
+  // The Analyse stopped after its first part: the excerpt is stored (here skipped) and the run uses
+  // it as it is, so the evaluation no longer decides anything; the page window shows the reason.
+  enqueued.length = 0;
+  reads = 0;
+  const storedSkip = emptyPageFacts({ conversations: 2, skipped: evaluationSkipReason("proposed") });
+  const partDb = await workshopDb({ transcripts: 2, evaluation: "proposed", steps: [analyseRow("pending", { page_facts: storedSkip })] });
+  const continued = await startContentRun(partDb.service, startable(), "u1", false, { enqueue, readiness: counted });
+  assert.deepEqual([continued.ok, enqueued, reads], [true, [PAGE_ID], 0]);
+
+  // Approved and current: starts as before, no warning.
+  enqueued.length = 0;
+  const approved = await workshopDb({ transcripts: 2, evaluation: "approved", steps: [] });
+  assert.equal((await loadPageFactsReadiness(approved.service, ORG)).level, "ok");
+  const ok = await startContentRun(approved.service, startable({ state: "nicht_begonnen" }), "u1", false, { enqueue });
+  assert.deepEqual(ok, { ok: true, jobId: JOB_ID });
+  assert.deepEqual(enqueued, [PAGE_ID]);
+
+  // No conversations: never blocked; the start carries the warning.
+  enqueued.length = 0;
+  const empty = await workshopDb({ transcripts: 0, steps: [] });
+  const warned = await startContentRun(empty.service, startable({ state: "nicht_begonnen" }), "u1", false, { enqueue });
+  assert.deepEqual(warned, { ok: true, jobId: JOB_ID, warning: PAGE_FACTS_NO_CONVERSATIONS_WARNING });
+
+  // The bulk start hands in the organisation's readiness: one read for many pages.
+  enqueued.length = 0;
+  reads = 0;
+  const once = (() => {
+    let load: Promise<PageFactsReadiness> | null = null;
+    return () => (load ??= counted());
+  })();
+  const bulk = await workshopDb({ transcripts: 2, evaluation: "proposed", steps: [] });
+  for (let i = 0; i < 3; i += 1) {
+    const r = await startContentRun(bulk.service, startable({ state: "nicht_begonnen" }), "u1", false, { enqueue, readiness: once });
+    assert.equal(r.ok === false && r.code, PAGE_FACTS_BLOCKED_CODE);
+  }
+  assert.equal(reads, 1, "read once");
+
+  // A page that cannot start at all says why, before any check.
+  const running = await startContentRun(bulk.service, startable({ state: "laeuft" }), "u1", false, { enqueue, readiness: counted });
+  assert.deepEqual(running, { ok: false, status: 409, message: "Läuft bereits" });
+  console.log("start check: ok");
+}
+
+readinessTests();
+missingReasonTests();
+startTests()
+  .then(() => runnerTests())
   .then(() => console.log("OK: page facts tests passed"))
   .catch((error) => {
     console.error(error);

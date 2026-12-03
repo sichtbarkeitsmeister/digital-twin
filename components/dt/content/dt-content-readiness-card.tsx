@@ -14,13 +14,18 @@ const FALLBACK_LABELS: Record<ContentReadinessCheckId, string> = {
 
 type FixLink = { href: string; label: string };
 
+/** The organisation's Transkripte page, where the Anbieter-Auswertung runs and is approved. */
+export function contentTranscriptsHref(organisationId: string): string {
+  return `/dashboard/transkripte?org=${encodeURIComponent(organisationId)}`;
+}
+
 function fixLinks(id: ContentReadinessCheckId, organisationId: string): FixLink[] {
   const org = encodeURIComponent(organisationId);
   switch (id) {
     case "anbieter":
       return [
         { href: `/dashboard/frageboegen?org=${org}`, label: "Zu den Fragebögen" },
-        { href: `/dashboard/transkripte?org=${org}`, label: "Zu den Transkripten" },
+        { href: contentTranscriptsHref(organisationId), label: "Zu den Transkripten" },
       ];
     case "avatar":
       return [{ href: `/dashboard/verwaltung/agents?org=${org}`, label: "Zu den Avataren" }];

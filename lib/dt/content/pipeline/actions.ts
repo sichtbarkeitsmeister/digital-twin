@@ -8,9 +8,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { EMPTY_CONTENT_FRESHNESS } from "@/lib/dt/content/freshness";
 import { loadOrgQuestions } from "@/lib/dt/content/org-questions";
+import { loadPageFactsReadiness, type PageFactsReadiness } from "@/lib/dt/content/pipeline/page-facts";
+import { PAGE_FACTS_BLOCKED_CODE, readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
 import { readQuestionStop, type ContentHandledQuestion, questionStopKeep } from "@/lib/dt/content/pipeline/question-stop";
 import { customerAnswerNote } from "@/lib/dt/content/pipeline/questions";
 import {
+  CONTENT_STEP_ANALYSE,
   CONTENT_STEP_COUNT,
   CONTENT_STEP_ENDABNAHME,
   CONTENT_STEP_FAKTENCHECK,
@@ -32,8 +35,19 @@ export const CONTENT_JOB_KIND = "content.page";
 const JOB_MAX_ATTEMPTS = 3;
 
 export type ActionResult =
-  | { ok: true; jobId: string | null }
-  | { ok: false; status: number; message: string };
+  | {
+      ok: true;
+      jobId: string | null;
+      /** Started, but without everything the page could use (no conversations for the Faktenauszug); the window says so. */
+      warning?: string | null;
+    }
+  | {
+      ok: false;
+      status: number;
+      message: string;
+      /** What the window can do about it (`PAGE_FACTS_BLOCKED_CODE`: ask, then start with `force`). */
+      code?: typeof PAGE_FACTS_BLOCKED_CODE;
+    };
 
 export const NICHT_BEARBEITEN_REASON =
   "Seitentyp „Nicht bearbeiten“ (Impressum, Datenschutz, Kontakt …) – im Seitenfenster einen anderen Seitentyp wählen, wenn die Seite doch Text bekommen soll";
@@ -94,24 +108,86 @@ export async function enqueuePageJob(
 }
 
 /**
+ * Whether starting this page still decides about its Faktenauszug: the Analyse has not finished
+ * and its first part has not stored the excerpt yet (`runPageFactsPart`). Once the excerpt is
+ * stored, even an empty or skipped one, the run goes on with it as it is, and the page window
+ * says what is missing.
+ */
+export async function pageFactsCheckNeeded(service: SupabaseClient, pageId: string): Promise<boolean> {
+  const { data, error } = await service
+    .from("dt_content_steps")
+    .select("status")
+    .eq("page_id", pageId)
+    .eq("step", CONTENT_STEP_ANALYSE)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) return true;
+  const status = (data as { status?: string }).status;
+  if (status === "done" || status === "skipped") return false;
+  // Not finished: the row holds at most the excerpt, so its output is small.
+  const { data: row, error: outputError } = await service
+    .from("dt_content_steps")
+    .select("output")
+    .eq("page_id", pageId)
+    .eq("step", CONTENT_STEP_ANALYSE)
+    .maybeSingle();
+  if (outputError) throw new Error(outputError.message);
+  return readPageFacts((row as { output?: unknown } | null)?.output) == null;
+}
+
+/**
  * "Texte erstellen" / "Weiterlaufen lassen": continue at the first unfinished step. An error
  * row goes back to pending; when the editor has switched that step off meanwhile, the runner
  * skips it now instead of trying it again.
+ *
+ * Before the Analyse has made the Faktenauszug, a start that would write the page without it
+ * (conversations exist, but the Anbieter-Auswertung is missing, not approved or outdated) is
+ * refused with `PAGE_FACTS_BLOCKED_CODE`, unless `force` („Trotzdem starten“). Without
+ * conversations the page starts and `warning` says so.
  */
 export async function startContentRun(
   service: SupabaseClient,
   page: ContentPageRow,
   userId: string,
+  /** „Trotzdem starten“: the person was told the page goes without its Faktenauszug. */
+  force?: boolean,
+  deps: {
+    /** The organisation's readiness, read once for many pages (`/run-through`); read here otherwise. */
+    readiness?: () => Promise<PageFactsReadiness>;
+    /** The tests start the page without the job queue. */
+    enqueue?: typeof enqueuePageJob;
+  } = {},
 ): Promise<ActionResult> {
   const reason = skipReason(page);
   if (reason) return { ok: false, status: 409, message: reason };
+
+  let warning: string | null = null;
+  if (!force) {
+    try {
+      if (await pageFactsCheckNeeded(service, page.id)) {
+        const readiness = await (deps.readiness ?? (() => loadPageFactsReadiness(service, page.organisation_id)))();
+        if (readiness.level === "block") {
+          return {
+            ok: false,
+            status: 409,
+            message: readiness.message ?? "Die Seite würde ohne Faktenauszug geschrieben.",
+            code: PAGE_FACTS_BLOCKED_CODE,
+          };
+        }
+        if (readiness.level === "warn") warning = readiness.message;
+      }
+    } catch (error) {
+      return { ok: false, status: 500, message: error instanceof Error ? error.message : "Die Seite konnte nicht gestartet werden." };
+    }
+  }
 
   await service
     .from("dt_content_steps")
     .update({ status: "pending", error: null })
     .eq("page_id", page.id)
     .in("status", ["error", "running"]);
-  return enqueuePageJob(service, page, userId);
+  const started = await (deps.enqueue ?? enqueuePageJob)(service, page, userId);
+  return started.ok && warning ? { ...started, warning } : started;
 }
 
 /**
