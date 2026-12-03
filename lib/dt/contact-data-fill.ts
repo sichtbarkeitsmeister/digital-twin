@@ -54,7 +54,7 @@ import { loadContentModelConfig } from "@/lib/dt/content/model-config-db";
 import { inspectResearchBlocks } from "@/lib/dt/content/pipeline/aktualitaet";
 import { callContentResearch, callContentTool } from "@/lib/dt/content/pipeline/llm";
 import { estimateCostEur, estimateWebSearchCostEur, roundEur } from "@/lib/dt/content/pricing";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 import { fetchLivePageHtml, type FetchLike } from "@/lib/dt/text-tools/crawl-source";
 
 export const CONTACT_JOB_KIND = "content.contact";
@@ -166,8 +166,7 @@ export async function fillContactDataFromWebsite(
         mode: CONTACT_EXTRACTION_USAGE_MODE,
         via: "direct",
         model: call.model,
-        inputTokens: call.usage.inputTokens,
-        outputTokens: call.usage.outputTokens,
+        ...usageEventTokens(call.usage),
       });
       const accepted = acceptExtractedContactValues(call.json, prompt.user);
       for (const [key, value] of Object.entries(accepted) as Array<[ContactFieldKey, string]>) {
@@ -244,8 +243,7 @@ export async function searchGoogleProfile(
           mode: GOOGLE_SEARCH_USAGE_MODE,
           via: "direct",
           model: call.model,
-          inputTokens: call.usage.inputTokens,
-          outputTokens: call.usage.outputTokens,
+          ...usageEventTokens(call.usage),
           webSearchRequests: call.web.webSearchRequests,
           webFetchRequests: call.web.webFetchRequests,
         });

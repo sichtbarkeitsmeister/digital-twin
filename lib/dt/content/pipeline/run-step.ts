@@ -114,6 +114,7 @@ import {
 import {
   contentDbErrorMessage,
   contentStructureOutline,
+  isMissingCacheTokensColumnError,
   isMissingStopReasonColumnError,
   loadContentPageOutline,
   loadContentSettings,
@@ -126,7 +127,7 @@ import {
 import { loadContentStepPrompts } from "@/lib/dt/content/step-prompts";
 import { loadTexterPrompt } from "@/lib/dt/content/texter-prompt";
 import { loadContentTypePromptsForRun } from "@/lib/dt/content/type-prompts-db";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 import { loadPageTextUpload } from "@/lib/dt/content/text-uploads";
 import { uploadBlocksToMarkdown } from "@/lib/dt/content/upload-match";
 import { loadCrawledPageInput } from "@/lib/dt/text-tools/crawl-source";
@@ -362,16 +363,38 @@ async function upsertStep(
   const def = contentStepDefinition(step);
   const row = { page_id: page.id, organisation_id: page.organisation_id, step, name: def?.name ?? `Schritt ${step}`, ...patch };
   let { error } = await service.from("dt_content_steps").upsert(row, { onConflict: "page_id,step" });
+  if (error && ("cache_write_tokens" in row || "cache_read_tokens" in row) && isMissingCacheTokensColumnError(error)) {
+    // Migration 20261203 not run yet: the step is saved without its prompt-cache tokens.
+    const rest: Record<string, unknown> = { ...row };
+    delete rest.cache_write_tokens;
+    delete rest.cache_read_tokens;
+    ({ error } = await service.from("dt_content_steps").upsert(rest, { onConflict: "page_id,step" }));
+  }
   if (error && "stop_reason" in row && isMissingStopReasonColumnError(error)) {
-    // Migration 20261111 not run yet: the step is saved without its stop_reason.
+    // Migration 20261111 not run yet: the step is saved without its stop_reason (nor cache tokens).
     const rest: Record<string, unknown> = { ...row };
     delete rest.stop_reason;
+    delete rest.cache_write_tokens;
+    delete rest.cache_read_tokens;
     ({ error } = await service.from("dt_content_steps").upsert(rest, { onConflict: "page_id,step" }));
   }
   if (error) throw new Error(contentDbErrorMessage(error, "Schritt konnte nicht gespeichert werden"));
 }
 
-type ModelCall = { json: unknown; usage: { inputTokens: number; outputTokens: number }; model: string; stopReason?: string | null };
+type ModelCall = { json: unknown; usage: LlmTokenUsage; model: string; stopReason?: string | null };
+
+/** The step's tokens summed over its calls, from what an earlier attempt already paid (`carried`). */
+function sumCallUsage(calls: readonly ModelCall[], carried: Required<Omit<LlmTokenUsage, "cacheWrite1hTokens">>) {
+  return calls.reduce(
+    (sum, call) => ({
+      inputTokens: sum.inputTokens + call.usage.inputTokens,
+      outputTokens: sum.outputTokens + call.usage.outputTokens,
+      cacheWriteTokens: sum.cacheWriteTokens + (call.usage.cacheWriteTokens ?? 0),
+      cacheReadTokens: sum.cacheReadTokens + (call.usage.cacheReadTokens ?? 0),
+    }),
+    carried,
+  );
+}
 
 /** `stop_reason` of the step's last call, for the step row. */
 function lastStopReason(calls: readonly ModelCall[]): string | null {
@@ -579,8 +602,7 @@ export async function runContentStep(
       mode: `content.${step}`,
       via: "direct",
       model: call.model,
-      inputTokens: call.usage.inputTokens,
-      outputTokens: call.usage.outputTokens,
+      ...usageEventTokens(call.usage),
     });
 
   // Passages the Analyse kept from the existing text: every text step must keep their numbers and
@@ -601,14 +623,16 @@ export async function runContentStep(
       await recordCall(call);
     }
   }
-  const carried = { inputTokens: resumed?.input_tokens ?? 0, outputTokens: resumed?.output_tokens ?? 0, costEur: resumed?.cost_eur ?? 0 };
+  const carried = {
+    inputTokens: resumed?.input_tokens ?? 0,
+    outputTokens: resumed?.output_tokens ?? 0,
+    cacheWriteTokens: resumed?.cache_write_tokens ?? 0,
+    cacheReadTokens: resumed?.cache_read_tokens ?? 0,
+  };
   const totals = () => ({
     model: calls[calls.length - 1]?.model ?? resumed?.model ?? "",
-    usage: calls.reduce(
-      (sum, call) => ({ inputTokens: sum.inputTokens + call.usage.inputTokens, outputTokens: sum.outputTokens + call.usage.outputTokens }),
-      { inputTokens: carried.inputTokens, outputTokens: carried.outputTokens },
-    ),
-    costEur: calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), carried.costEur),
+    usage: sumCallUsage(calls, carried),
+    costEur: calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), resumed?.cost_eur ?? 0),
     stopReason: lastStopReason(calls) ?? resumed?.stop_reason ?? null,
   });
 
@@ -632,6 +656,8 @@ export async function runContentStep(
           model: sofar.model,
           input_tokens: sofar.usage.inputTokens,
           output_tokens: sofar.usage.outputTokens,
+          cache_write_tokens: sofar.usage.cacheWriteTokens,
+          cache_read_tokens: sofar.usage.cacheReadTokens,
           cost_eur: roundEur(sofar.costEur),
           stop_reason: sofar.stopReason,
         };
@@ -641,6 +667,8 @@ export async function runContentStep(
           model: sofar.model || null,
           input_tokens: progress.input_tokens,
           output_tokens: progress.output_tokens,
+          cache_write_tokens: sofar.usage.cacheWriteTokens,
+          cache_read_tokens: sofar.usage.cacheReadTokens,
           cost_eur: progress.cost_eur,
           error: null,
           stop_reason: sofar.stopReason,
@@ -692,6 +720,8 @@ export async function runContentStep(
     model,
     input_tokens: usage.inputTokens + (facts?.input_tokens ?? 0),
     output_tokens: usage.outputTokens + (facts?.output_tokens ?? 0),
+    cache_write_tokens: usage.cacheWriteTokens + (facts?.cache_write_tokens ?? 0),
+    cache_read_tokens: usage.cacheReadTokens + (facts?.cache_read_tokens ?? 0),
     cost_eur: roundEur(costEur + (facts?.cost_eur ?? 0)),
     error: null,
     stop_reason: stopReason,
@@ -754,6 +784,7 @@ export async function runPageFactsPart(input: {
         models: input.models,
         system: prompt.system,
         user: prompt.user,
+        cacheTtl: prompt.cacheTtl,
         tool: prompt.tool,
         maxTokens: prompt.maxTokens,
         timeoutMs: input.timeoutMs,
@@ -767,8 +798,7 @@ export async function runPageFactsPart(input: {
         mode: PAGE_FACTS_USAGE_MODE,
         via: "direct",
         model: call.model,
-        inputTokens: call.usage.inputTokens,
-        outputTokens: call.usage.outputTokens,
+        ...usageEventTokens(call.usage),
       });
       facts = pageFactsFromCall({ json: call.json, conversations: sources.length, shortened: prompt.shortened, model: call.model, usage: call.usage, costEur, blocked });
     } catch (error) {
@@ -788,6 +818,8 @@ export async function runPageFactsPart(input: {
     model: model || null,
     input_tokens: facts.input_tokens,
     output_tokens: facts.output_tokens,
+    cache_write_tokens: facts.cache_write_tokens ?? 0,
+    cache_read_tokens: facts.cache_read_tokens ?? 0,
     cost_eur: facts.cost_eur,
     error: null,
     finished_at: null,
@@ -828,12 +860,14 @@ async function runAktualitaetStep(input: {
   const models = (await loadContentModelConfig(service))[def.tier];
   let model = progress.models[progress.models.length - 1] ?? models[0] ?? "";
 
-  const bill = async (call: { model: string; usage: { inputTokens: number; outputTokens: number }; web?: { webSearchRequests: number; webFetchRequests: number } }) => {
+  const bill = async (call: { model: string; usage: LlmTokenUsage; web?: { webSearchRequests: number; webFetchRequests: number } }) => {
     const searches = call.web?.webSearchRequests ?? 0;
     const fetches = call.web?.webFetchRequests ?? 0;
     progress.calls += 1;
     progress.input_tokens += call.usage.inputTokens;
     progress.output_tokens += call.usage.outputTokens;
+    progress.cache_write_tokens = (progress.cache_write_tokens ?? 0) + (call.usage.cacheWriteTokens ?? 0);
+    progress.cache_read_tokens = (progress.cache_read_tokens ?? 0) + (call.usage.cacheReadTokens ?? 0);
     progress.web_search_requests += searches;
     progress.web_fetch_requests += fetches;
     progress.cost_eur = roundEur(progress.cost_eur + estimateCostEur(call.model, call.usage) + estimateWebSearchCostEur(searches));
@@ -846,8 +880,7 @@ async function runAktualitaetStep(input: {
       mode: `content.${def.step}`,
       via: "direct",
       model: call.model,
-      inputTokens: call.usage.inputTokens,
-      outputTokens: call.usage.outputTokens,
+      ...usageEventTokens(call.usage),
       webSearchRequests: searches,
       webFetchRequests: fetches,
     });
@@ -858,6 +891,8 @@ async function runAktualitaetStep(input: {
       model,
       input_tokens: progress.input_tokens,
       output_tokens: progress.output_tokens,
+      cache_write_tokens: progress.cache_write_tokens ?? 0,
+      cache_read_tokens: progress.cache_read_tokens ?? 0,
       cost_eur: progress.cost_eur,
       error: null,
       ...patch,
@@ -969,6 +1004,8 @@ async function runAktualitaetStep(input: {
     model,
     input_tokens: progress.input_tokens,
     output_tokens: progress.output_tokens,
+    cache_write_tokens: progress.cache_write_tokens ?? 0,
+    cache_read_tokens: progress.cache_read_tokens ?? 0,
     cost_eur: progress.cost_eur,
     error: null,
     stop_reason: stopReason,
@@ -1332,8 +1369,7 @@ export async function runQuestionStop(
       mode: ANSWERS_USAGE_MODE,
       via: "direct",
       model: call.model,
-      inputTokens: call.usage.inputTokens,
-      outputTokens: call.usage.outputTokens,
+      ...usageEventTokens(call.usage),
     });
     const normalized = normalizeAnswersOutput(call.json, { blocks: dropped.blocks, targets });
     result = { ...normalized, changed: [...new Set([...dropped.changed, ...normalized.changed])] };

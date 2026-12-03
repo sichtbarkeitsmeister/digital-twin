@@ -33,7 +33,7 @@ import {
 } from "@/lib/dt/content/text-uploads";
 import type { ContentTextUploadAiRun } from "@/lib/dt/content/types";
 import { UPLOAD_AI_CONFLICT_NOTE, UPLOAD_AI_NO_PAGE_NOTE, aiMatchCandidateIds, pageNameKey } from "@/lib/dt/content/upload-match";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 
 export const UPLOAD_AI_MATCH_USAGE_MODE = "content.upload_match";
 /**
@@ -67,7 +67,7 @@ export type UploadAiMatchCall = (input: {
   tool: Anthropic.Tool;
   maxTokens: number;
   timeoutMs: number;
-}) => Promise<{ json: unknown; usage: { inputTokens: number; outputTokens: number }; model: string }>;
+}) => Promise<{ json: unknown; usage: LlmTokenUsage; model: string }>;
 
 /** The document title and the first headings of the stored sections, about 300 characters in all. */
 export function uploadEvidence(title: string | null, blocks: readonly ContentTextBlock[]): Pick<UploadAiMatchFile, "title" | "headings"> {
@@ -309,8 +309,7 @@ export async function aiMatchTextUploads(
         mode: UPLOAD_AI_MATCH_USAGE_MODE,
         via: "direct",
         model: answer.model,
-        inputTokens: answer.usage.inputTokens,
-        outputTokens: answer.usage.outputTokens,
+        ...usageEventTokens(answer.usage),
       }).catch((error: unknown) => console.warn("[content.upload_match] usage not recorded:", error instanceof Error ? error.message : error)),
     ),
   );

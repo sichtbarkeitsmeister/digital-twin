@@ -159,6 +159,12 @@ export type ContentStepRow = {
   model: string | null;
   input_tokens: number;
   output_tokens: number;
+  /**
+   * Prompt-cache tokens of the step's calls (written / read), apart from `input_tokens`. Written
+   * by the runner since migration 20261203; not read back (the cost is in `cost_eur`).
+   */
+  cache_write_tokens?: number;
+  cache_read_tokens?: number;
   cost_eur: number | string;
   error: string | null;
   /** Why the model's last call of the step stopped (`tool_use`, `max_tokens`, `timeout` …); null before migration 20261111. */
@@ -208,6 +214,11 @@ const STEP_COLUMNS = `${STEP_COLUMNS_BASE}, stop_reason`;
 /** `dt_content_steps.stop_reason` unknown: migration 20261111 never ran. The steps run without it. */
 export function isMissingStopReasonColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
   return Boolean(error) && isMissingContentColumnError(error) && /stop_reason/i.test(error?.message ?? "");
+}
+
+/** `dt_content_steps.cache_*_tokens` unknown: migration 20261203 never ran. The steps run without them. */
+export function isMissingCacheTokensColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  return Boolean(error) && isMissingContentColumnError(error) && /cache_(write|read)_tokens/i.test(error?.message ?? "");
 }
 
 type StepQuery = { order: (column: string, options: { ascending: boolean }) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }> };

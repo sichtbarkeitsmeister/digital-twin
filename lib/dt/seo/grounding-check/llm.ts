@@ -8,7 +8,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { callContentTool } from "@/lib/dt/content/pipeline/llm";
 import { estimateCostEur } from "@/lib/dt/content/pricing";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 import { groundingCheckModels } from "@/lib/dt/seo/grounding-check/model";
 import type { GroundingToolSpec } from "@/lib/dt/seo/grounding-check/prompts";
 import { resolveGroundingApiKey } from "@/lib/dt/seo/grounding-run/run-step";
@@ -41,8 +41,7 @@ export async function callGroundingCheckTool(
     mode: `grounding_check.${input.step}`,
     via: "direct",
     model: call.model,
-    inputTokens: call.usage.inputTokens,
-    outputTokens: call.usage.outputTokens,
+    ...usageEventTokens(call.usage),
   });
   return {
     json: call.json,

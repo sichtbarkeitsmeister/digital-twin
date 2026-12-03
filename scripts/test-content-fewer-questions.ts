@@ -52,6 +52,7 @@ import {
   questionTopic,
   type ContentPoolQuestion,
 } from "../lib/dt/content/pipeline/questions";
+import { contentUserText } from "../lib/dt/content/pipeline/llm";
 import { runQuestionStop, type QuestionStopOutcome } from "../lib/dt/content/pipeline/run-step";
 import { planFreshness, stepPatchFor, withContactSpelling, withDateMarker } from "../lib/dt/content/pipeline/step-patch";
 import {
@@ -484,8 +485,8 @@ async function testStopAsksOnce() {
     models: ["claude-stub"],
     callTool: async (input) => {
       calls += 1;
-      assert.match(input.user, /Antwort des Kunden: 0221 123456/);
-      assert.doesNotMatch(input.user, /Wie läuft es ab/, "only the affected Abschnitt goes to the model");
+      assert.match(contentUserText(input.user), /Antwort des Kunden: 0221 123456/);
+      assert.doesNotMatch(contentUserText(input.user), /Wie läuft es ab/, "only the affected Abschnitt goes to the model");
       return { json: { blocks: [{ id: "kontakt", heading: "So erreichen Sie uns", level: 2, html: "<p>Rufen Sie an unter 0221 123456. Wir melden uns innerhalb eines Tages.</p>" }] }, usage: { inputTokens: 900, outputTokens: 80 }, model: "claude-stub" };
     },
   });

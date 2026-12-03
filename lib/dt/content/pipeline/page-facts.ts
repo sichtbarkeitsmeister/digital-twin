@@ -3,12 +3,15 @@
  * conversation of the organisation (summary and wording, in conversation order) next to the
  * page's briefing, the chosen avatar and the approved Anbieter evaluation (which goes first, with
  * its blocked statements as their own block), and returns what was said about this page's topic.
- * Runs once per page as the first part of the Analyse step; „Zurücksetzen“ makes a new one.
+ * The page's briefing and avatar come last, after the conversations: everything before them is
+ * the same for every page of the organisation and is read from the prompt cache from the second
+ * page on. Runs once per page as the first part of the Analyse step; „Zurücksetzen“ makes a new one.
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { blockedBlock, extractBlockedStatements, type BlockedStatement } from "@/lib/dt/content/pipeline/blocked";
+import type { ContentCacheTtl, ContentUserPart } from "@/lib/dt/content/pipeline/llm";
 import {
   PAGE_FACTS_GAPS_MAX,
   PAGE_FACTS_MAX,
@@ -18,6 +21,7 @@ import {
 import { avatarBlock, joinPromptParts, pageBlock, type ContentPipelineContext } from "@/lib/dt/content/pipeline/prompts";
 import { buildCorpusPrompt, type WorkshopSectionStatus, type WorkshopSource } from "@/lib/dt/transcripts/workshop-model";
 import { loadWorkshopState } from "@/lib/dt/transcripts/workshop-store";
+import type { LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 
 export const PAGE_FACTS_USAGE_MODE = "content.facts";
 /** Up to 60 facts with their wording: about 6,000 tokens; 8,000 leaves room. */
@@ -91,24 +95,50 @@ export function evaluationBlock(evaluation: ReadonlyArray<{ label: string; curre
   ].join("\n\n");
 }
 
+/**
+ * How long the organisation's part of the request stays cached. The run-through („Texte
+ * erstellen“) makes one page after the other, every page with all its steps, so the next
+ * page's Faktenauszug comes many minutes after the last: 5 minutes would expire in between.
+ */
+export const PAGE_FACTS_CACHE_TTL: ContentCacheTtl = "1h";
+
+/**
+ * The request of the excerpt call. The user message comes in two parts: first what is the same
+ * for every page of the organisation (the evaluation, the blocked statements, the
+ * conversations), cached (`PAGE_FACTS_CACHE_TTL`), so the next page reads it from the cache
+ * instead of paying for up to 400,000 characters again; then the page and its avatar.
+ */
 export function pageFactsPrompt(
   context: ContentPipelineContext,
   sources: WorkshopSource[],
   /** The approved Anbieter evaluation (`dt_workshop_corpus.anbieter.items`). */
   evaluation: ReadonlyArray<{ label: string; current: string }> = [],
-): { system: string; user: string; tool: Anthropic.Tool; maxTokens: number; shortened: boolean; blocked: BlockedStatement[] } {
+): {
+  system: string;
+  user: ContentUserPart[];
+  cacheTtl: ContentCacheTtl;
+  tool: Anthropic.Tool;
+  maxTokens: number;
+  shortened: boolean;
+  blocked: BlockedStatement[];
+} {
   const corpus = pageFactsCorpus(sources);
   const blocked = extractBlockedStatements(evaluation);
   return {
     blocked,
     system: PAGE_FACTS_SYSTEM,
-    user: joinPromptParts([
-      pageBlock(context),
-      avatarBlock(context),
-      evaluationBlock(evaluation),
-      blockedBlock(blocked, "##"),
-      `## Kundengespräche (frühere zuerst, das spätere gilt bei Widerspruch)\n${corpus.text}`,
-    ]),
+    user: [
+      {
+        text: joinPromptParts([
+          evaluationBlock(evaluation),
+          blockedBlock(blocked, "##"),
+          `## Kundengespräche (frühere zuerst, das spätere gilt bei Widerspruch)\n${corpus.text}`,
+        ]),
+        cache: true,
+      },
+      { text: joinPromptParts([pageBlock(context), avatarBlock(context)]) },
+    ],
+    cacheTtl: PAGE_FACTS_CACHE_TTL,
     tool: PAGE_FACTS_TOOL,
     maxTokens: PAGE_FACTS_MAX_TOKENS,
     shortened: corpus.shortened,
@@ -183,7 +213,7 @@ export function pageFactsFromCall(input: {
   conversations: number;
   shortened: boolean;
   model: string;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: LlmTokenUsage;
   costEur: number;
   blocked?: readonly BlockedStatement[];
   now?: Date;
@@ -199,6 +229,8 @@ export function pageFactsFromCall(input: {
     model: input.model,
     input_tokens: input.usage.inputTokens,
     output_tokens: input.usage.outputTokens,
+    cache_write_tokens: input.usage.cacheWriteTokens ?? 0,
+    cache_read_tokens: input.usage.cacheReadTokens ?? 0,
     cost_eur: input.costEur,
   };
 }
@@ -223,6 +255,8 @@ export function emptyPageFacts(input: {
     model: null,
     input_tokens: 0,
     output_tokens: 0,
+    cache_write_tokens: 0,
+    cache_read_tokens: 0,
     cost_eur: 0,
   };
 }

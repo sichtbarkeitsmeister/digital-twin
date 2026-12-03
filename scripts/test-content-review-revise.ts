@@ -10,7 +10,7 @@ import { EMPTY_CONTENT_FRESHNESS } from "../lib/dt/content/freshness";
 import { findingKey, findingTargetBlock, findingTargetBlocks, markNewSentences, withoutFinding } from "../lib/dt/content/finding-target";
 import { parseContentPagePatch } from "../lib/dt/content/page-patch";
 import { approvalPatch, rerunPagePatch } from "../lib/dt/content/pipeline/actions";
-import type { callContentTool } from "../lib/dt/content/pipeline/llm";
+import { contentUserText, type callContentTool } from "../lib/dt/content/pipeline/llm";
 import { keptFindingsBlock, type ContentPipelineContext } from "../lib/dt/content/pipeline/prompts";
 import { heroStructureFinding, stepPatchFor } from "../lib/dt/content/pipeline/step-patch";
 import { buildContentKnowledge } from "../lib/dt/content/pipeline/questions";
@@ -335,7 +335,7 @@ async function actionTests() {
     const store = db(page, doneUpTo(8));
     let user = "";
     const call: Call = async (input) => {
-      user = input.user;
+      user = contentUserText(input.user);
       return answer({ id: "ablauf", heading: "So läuft der Ankauf", level: 2, html: "<p>Sie schicken Fotos, wir vereinbaren einen Termin und machen ein Angebot. [BITTE PRÜFEN: Gibt es eine Aufstellung pro Uhr?]</p>" })(input);
     };
     const result = await applyProposals(store.service, page, doneUpTo(8) as unknown as ContentStepRow[], { block_id: "ablauf", finding_keys: [findingKey(finding), findingKey(second)] }, null, {

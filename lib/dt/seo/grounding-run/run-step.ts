@@ -16,7 +16,7 @@ import { groundingStepSpec } from "@/lib/dt/seo/grounding-run/prompts";
 import { groundingStepPatchFor } from "@/lib/dt/seo/grounding-run/step-patch";
 import { groundingRunDbErrorMessage, num } from "@/lib/dt/seo/grounding-run/store";
 import { groundingStepDefinition } from "@/lib/dt/seo/grounding-run/steps";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 import type { DtGroundingPageRow, DtGroundingStepRow } from "@/lib/dt/types";
 
 export type GroundingStepOutcome = {
@@ -101,8 +101,7 @@ export async function runGroundingStep(
     mode: `grounding.${step}`,
     via: "direct",
     model: call.model,
-    inputTokens: call.usage.inputTokens,
-    outputTokens: call.usage.outputTokens,
+    ...usageEventTokens(call.usage),
   });
 
   // „Stoppen“ or „Zurücksetzen“ while the model was answering: cost is recorded, the

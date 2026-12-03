@@ -192,6 +192,9 @@ export type KeepGuardProgress = {
   model: string;
   input_tokens: number;
   output_tokens: number;
+  /** Prompt-cache tokens of the first answer (written / read); absent in rows saved before. */
+  cache_write_tokens?: number;
+  cache_read_tokens?: number;
   cost_eur: number;
   stop_reason: string | null;
 };
@@ -214,6 +217,8 @@ export function readKeepGuardProgress(raw: unknown, textKey: string): KeepGuardP
     model: typeof r.model === "string" ? r.model : "",
     input_tokens: num(r.input_tokens),
     output_tokens: num(r.output_tokens),
+    cache_write_tokens: num(r.cache_write_tokens),
+    cache_read_tokens: num(r.cache_read_tokens),
     cost_eur: num(r.cost_eur),
     stop_reason: typeof r.stop_reason === "string" ? r.stop_reason : null,
   };

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 
 import type { ContentAvatarRow } from "../lib/dt/content/load-sources";
-import type { callContentTool } from "../lib/dt/content/pipeline/llm";
+import { contentUserText, type callContentTool } from "../lib/dt/content/pipeline/llm";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -203,7 +203,7 @@ async function testSuggest() {
   const db = new FakeDb({ dt_content_pages: [page() as unknown as Record<string, unknown>], dt_llm_usage_events: [] });
   let user = "";
   const call: typeof callContentTool = async (input) => {
-    user = input.user;
+    user = contentUserText(input.user);
     return { json: { primary: [{ agent_id: "a", reason: "Die Seite richtet sich an Verkäufer einzelner Luxusuhren." }], secondary: [{ agent_id: "b", reason: "Erben lesen mit." }] }, usage: { inputTokens: 4_000, outputTokens: 200 }, model: "claude-haiku-5-5", stopReason: "tool_use" };
   };
   const context: ContentPipelineContext = {

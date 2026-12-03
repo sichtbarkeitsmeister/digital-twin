@@ -380,6 +380,8 @@ type AnthropicStreamEvent = {
   usage?: {
     input_tokens?: number | null;
     output_tokens?: number | null;
+    cache_creation_input_tokens?: number | null;
+    cache_read_input_tokens?: number | null;
     server_tool_use?: Anthropic.ServerToolUsage | null;
   };
 };
@@ -478,6 +480,13 @@ export async function readAnthropicMessageStream(
         }
         if (typeof usage.input_tokens === "number") {
           message.usage.input_tokens = usage.input_tokens;
+        }
+        // Prompt caching: message_start has these already; a message_delta repeats the final count.
+        if (typeof usage.cache_creation_input_tokens === "number") {
+          message.usage.cache_creation_input_tokens = usage.cache_creation_input_tokens;
+        }
+        if (typeof usage.cache_read_input_tokens === "number") {
+          message.usage.cache_read_input_tokens = usage.cache_read_input_tokens;
         }
         if (usage.server_tool_use) {
           message.usage.server_tool_use = usage.server_tool_use;

@@ -39,7 +39,7 @@ import { htmlToPlainText, renderBlocksHtml, type ContentTextBlock } from "@/lib/
 import { fillContentStepPrompt, loadContentStepPrompts, resolveContentStepPrompt } from "@/lib/dt/content/step-prompts";
 import { loadContentTypePromptsForRun } from "@/lib/dt/content/type-prompts-db";
 import { renderContentTypePrompt, type ContentTypePrompts } from "@/lib/dt/content/type-prompts";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 
 /** The `mode` of the usage event of a run. */
 export const SEO_TOOL_USAGE_MODE = "text-tool.seo";
@@ -254,7 +254,7 @@ export async function runSeoOnContext(
   context: SeoToolContext,
   request: Pick<SeoToolRequest, "fileName">,
   options: { models: string[]; call?: SeoToolModelCall; timeoutMs?: number },
-): Promise<{ result: SeoToolResult; usage: { model: string; inputTokens: number; outputTokens: number } }> {
+): Promise<{ result: SeoToolResult; usage: { model: string } & LlmTokenUsage }> {
   const spec = seoToolSpec(context);
   const call = options.call ?? callContentTool;
   const answer = await call({
@@ -270,7 +270,7 @@ export async function runSeoOnContext(
     throw new ContentLlmError("Das Modell hat keinen Seitentext geliefert. Bitte erneut versuchen.", true);
   }
   return {
-    usage: { model: answer.model, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens },
+    usage: { model: answer.model, ...answer.usage },
     result: {
       blocks: output.blocks,
       title: output.title,
@@ -303,8 +303,7 @@ export async function runSeoTool(
     mode: SEO_TOOL_USAGE_MODE,
     via: "direct",
     model: usage.model,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
+    ...usageEventTokens(usage),
   }).catch((error: unknown) => console.warn("[text-tool.seo] usage not recorded:", error instanceof Error ? error.message : error));
   return result;
 }

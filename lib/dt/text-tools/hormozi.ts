@@ -49,7 +49,7 @@ import {
 import { estimateCostEur, roundEur } from "@/lib/dt/content/pricing";
 import { CONTENT_MAX_BLOCKS, htmlToPlainText, normalizeBlocks, renderBlocksHtml, type ContentTextBlock } from "@/lib/dt/content/render";
 import { fillContentStepPrompt, loadContentStepPrompts, resolveContentStepPrompt } from "@/lib/dt/content/step-prompts";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens, type LlmTokenUsage } from "@/lib/dt/record-llm-usage";
 import { SEO_TOOL_PAGE_TYPES, type SeoToolPageType } from "@/lib/dt/text-tools/seo";
 
 /** The `mode` of the usage event of a run. */
@@ -303,7 +303,7 @@ export type HormoziToolModelCall = (input: {
   timeoutMs?: number;
 }) => Promise<{ json: unknown; usage: { inputTokens: number; outputTokens: number }; model: string }>;
 
-export type HormoziToolUsage = { model: string; inputTokens: number; outputTokens: number };
+export type HormoziToolUsage = { model: string } & LlmTokenUsage;
 
 /**
  * One call on a loaded context, a second one only when the hero sentence is missing; pure
@@ -323,7 +323,7 @@ export async function runHormoziOnContext(
 
   const ask = async (user: string, timeoutMs: number) => {
     const answer = await call({ models: options.models, system: spec.system, user, tool: spec.tool, maxTokens: spec.maxTokens, timeoutMs });
-    const used = { model: answer.model, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens };
+    const used: HormoziToolUsage = { model: answer.model, ...answer.usage };
     usage.push(used);
     await options.onUsage?.(used);
     if (normalizeBlocks((answer.json as { blocks?: unknown } | null)?.blocks).length === 0) {
@@ -378,8 +378,7 @@ export async function runHormoziTool(
       mode: HORMOZI_TOOL_USAGE_MODE,
       via: "direct",
       model: usage.model,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
+      ...usageEventTokens(usage),
     }).catch((error: unknown) => console.warn("[text-tool.hormozi] usage not recorded:", error instanceof Error ? error.message : error));
   const { result } = await runHormoziOnContext(context, { models: models.write, ...options, onUsage });
   return result;

@@ -37,7 +37,7 @@ import {
   type ContentPageRow,
 } from "@/lib/dt/content/store";
 import type { ContentPageKeywords } from "@/lib/dt/content/excel-structure";
-import { recordLlmUsageEvent } from "@/lib/dt/record-llm-usage";
+import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 
 export const KEYWORDS_USAGE_MODE = "content.keywords";
 const SUGGEST_TIMEOUT_MS = 90_000;
@@ -325,8 +325,7 @@ export async function suggestContentKeywords(
           mode: KEYWORDS_USAGE_MODE,
           via: "direct",
           model: call.model,
-          inputTokens: call.usage.inputTokens,
-          outputTokens: call.usage.outputTokens,
+          ...usageEventTokens(call.usage),
         });
       } catch (error) {
         return { ok: false, status: 502, cost_eur: costEur, message: error instanceof Error ? error.message : "Die Einteilung der Keywords ist fehlgeschlagen." };
@@ -372,8 +371,7 @@ export async function suggestContentKeywords(
         mode: KEYWORDS_USAGE_MODE,
         via: "direct",
         model: call.model,
-        inputTokens: call.usage.inputTokens,
-        outputTokens: call.usage.outputTokens,
+        ...usageEventTokens(call.usage),
       });
       answer = normalizeKeywordsAnswer(call.json);
       if (answer.no_keyword || !mainKeywordTakenBy(outline, page.slug, answer.main, { similar: true })) break;
