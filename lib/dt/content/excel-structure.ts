@@ -11,7 +11,9 @@
  *      The page name sits in the column of its role; a Ebene-2 row belongs to the last
  *      Ebene-1 row above it. Further level columns („Ebene 3“, „Ebene 4“ …) are read too: a
  *      name in Ebene n is n − 1 deep and belongs to the last Ebene-1 row above it as well.
- *      Extra columns „KI-Prompt / Prompt / Content-Prompt“ are read when their header exists.
+ *      Extra columns „KI-Prompt / Prompt / Content-Prompt“ and „Inhalte für die Seite“ (bullet
+ *      points of what belongs on the page) are read when their header exists, never by position;
+ *      both land in `ki_prompt` (`briefingFields`), the Inhalte as mandatory content.
  *      Without a header the columns are taken by position (`rawPagesByPosition`).
  *   2. The DigitalTwin template „Ebene 1 … n“ (+ optional URL), plus the briefing columns
  *      F/G/H when their headers exist. Depth 0 is a Hauptsilo (or the Startseite), deeper
@@ -201,6 +203,8 @@ const H_KEYWORDS = /^(keywords?|suchbegriffe?|hauptkeyword|keyword\s*\(.*\)|keyw
 const H_H1 = /^(h1|h1-?optionen|h1 optionen|h1-?vorschl[äa]ge|[üu]berschrift(en)?|ueberschrift(en)?|titel-?optionen)$/i;
 const H_QUESTIONS = /^(nutzerfragen|fragen|user questions|w-?fragen|google-?fragen|suchfragen|faq)$/i;
 const H_PROMPT = /^(ki-?prompt|prompt|content-?prompt|ki-?anweisung|anweisung|briefing|hinweise?)$/i;
+/** „Inhalte für die Seite“: what belongs on the page, one bullet point per item; mandatory content. */
+const H_INHALTE = /^(inhalte( für die seite)?|seiteninhalte|inhalt der seite)$/i;
 
 type Header = {
   rowIndex: number;
@@ -217,10 +221,11 @@ type Header = {
   h1: number;
   questions: number;
   prompt: number;
+  inhalte: number;
 };
 
 function emptyHeader(rowIndex: number): Header {
-  return { rowIndex, url: -1, startseite: -1, l1: -1, l2: -1, levels: [], deeper: [], traffic: -1, keywords: -1, h1: -1, questions: -1, prompt: -1 };
+  return { rowIndex, url: -1, startseite: -1, l1: -1, l2: -1, levels: [], deeper: [], traffic: -1, keywords: -1, h1: -1, questions: -1, prompt: -1, inhalte: -1 };
 }
 
 type HeaderLayout = { header: Header; layout: ParsedContentStructure["layout"] };
@@ -247,6 +252,7 @@ function findHeader(rows: string[][]): HeaderLayout | null {
       else if (H_KEYWORDS.test(c) && header.keywords < 0) header.keywords = col;
       else if (H_H1.test(c) && header.h1 < 0) header.h1 = col;
       else if (H_QUESTIONS.test(c) && header.questions < 0) header.questions = col;
+      else if (H_INHALTE.test(c) && header.inhalte < 0) header.inhalte = col;
       else if (H_PROMPT.test(c) && header.prompt < 0) header.prompt = col;
     });
     const sorted = levelCols.sort((a, b) => a.n - b.n);
@@ -289,6 +295,19 @@ function looksLikeHome(name: string, url: string | null): boolean {
   return /^(startseite|home|homepage|start)$/i.test(name.trim()) || pathOfUrlCell(url ?? "") === "/";
 }
 
+/**
+ * The page's Vorgaben der Redaktion in one `ki_prompt`: the „Inhalte für die Seite“ (mandatory
+ * content) first, then the KI-Prompt as „Anweisung“. A sheet with only the KI-Prompt column keeps
+ * the plain prompt, so older sheets import as before. Both columns only when their header exists.
+ */
+function kiPromptOf(row: string[], header: Header): string | null {
+  const inhalte = header.inhalte >= 0 ? at(row, header.inhalte).trim() : "";
+  const prompt = header.prompt >= 0 ? at(row, header.prompt).trim() : "";
+  if (inhalte && prompt) return `Inhalte für die Seite:\n${inhalte}\n\nAnweisung:\n${prompt}`;
+  if (inhalte) return `Inhalte für die Seite:\n${inhalte}`;
+  return prompt || null;
+}
+
 function briefingFields(row: string[], header: Header): Pick<RawPage, "traffic" | "keywords" | "h1_options" | "user_questions" | "ki_prompt"> {
   const traffic = parseVolume(at(row, header.traffic));
   return {
@@ -296,7 +315,7 @@ function briefingFields(row: string[], header: Header): Pick<RawPage, "traffic" 
     keywords: header.keywords >= 0 ? parseKeywordsCell(at(row, header.keywords)) : null,
     h1_options: header.h1 >= 0 ? parseLinesCell(at(row, header.h1)) : [],
     user_questions: header.questions >= 0 ? parseLinesCell(at(row, header.questions)) : [],
-    ki_prompt: header.prompt >= 0 ? at(row, header.prompt).trim() || null : null,
+    ki_prompt: kiPromptOf(row, header),
   };
 }
 
