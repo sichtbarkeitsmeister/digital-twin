@@ -39,8 +39,9 @@ export type ContentGate = {
   organisationId: string;
 };
 
-export function contentError(message: string, status: number) {
-  return NextResponse.json({ ok: false, message }, { status });
+/** `code` tells the window what it can do about the error (e.g. `page_facts_blocked`); see `ContentApiResponse`. */
+export function contentError(message: string, status: number, code?: string) {
+  return NextResponse.json(code ? { ok: false, message, code } : { ok: false, message }, { status });
 }
 
 export function contentOk<T>(data: T, status = 200) {

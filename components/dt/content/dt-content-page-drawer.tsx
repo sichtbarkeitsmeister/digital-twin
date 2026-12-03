@@ -30,6 +30,7 @@ import { DtContentDictationField } from "@/components/dt/content/dt-content-dict
 import { DtContentQuestionsPanel } from "@/components/dt/content/dt-content-questions-panel";
 import { DtContentStatusBadge } from "@/components/dt/content/dt-content-status-badge";
 import { DtContentMetaFields } from "@/components/dt/content/dt-content-meta-fields";
+import { DtContentPageFactsDialog } from "@/components/dt/content/dt-content-page-facts-dialog";
 import { DtContentTextFrame, type TextFrameEdit } from "@/components/dt/content/dt-content-text-frame";
 import { DtContentZielgruppenPanel, type ContentZielgruppeOption } from "@/components/dt/content/dt-content-zielgruppen-panel";
 import { CLIENT_WISHES_TEXT_MAX } from "@/lib/dt/content/client-wishes";
@@ -42,6 +43,7 @@ import {
   CONTENT_PAGE_TYPE_OPTIONS,
   type ContentPageType,
 } from "@/lib/dt/content/page-types";
+import { PAGE_FACTS_BLOCKED_CODE, pageFactsMissingReason } from "@/lib/dt/content/pipeline/page-facts-model";
 import { CONTENT_STEP_AKTUALITAET, CONTENT_STEP_COUNT } from "@/lib/dt/content/pipeline/steps";
 import {
   CONTENT_APPROVE_OPEN_ITEMS_CONFIRM,
@@ -179,6 +181,8 @@ export function DtContentPageDrawer(props: {
   /** While „Jetzt umsetzen“ runs: Abschnitt n of total. */
   const [applying, setApplying] = useState<{ done: number; total: number } | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
+  /** „Weiterlaufen lassen“ refused for the Faktenauszug: the reason, waiting for „Trotzdem starten“. */
+  const [factsBlocked, setFactsBlocked] = useState<string | null>(null);
   /** „Zusätzliche Hinweise für diese Seite“ as typed; null while it equals the stored text. */
   const [pageWishes, setPageWishes] = useState<string | null>(null);
   /** Hauptkeyword and Nebenkeywords (one per line) as typed; null while they equal the stored ones. */
@@ -235,6 +239,7 @@ export function DtContentPageDrawer(props: {
     setReviseText("");
     setRevisePreview(null);
     setJobId(null);
+    setFactsBlocked(null);
     setPageWishes(null);
     setKeywordDraft(null);
     void loadReview();
@@ -272,8 +277,14 @@ export function DtContentPageDrawer(props: {
   }, [open, jobId, reviewRunning, loadReview]);
 
   const handleClose = useCallback(() => {
-    if (!busy) onClose();
-  }, [busy, onClose]);
+    if (busy) return;
+    // Esc with the Faktenauszug question open closes the question, not the window.
+    if (factsBlocked != null) {
+      setFactsBlocked(null);
+      return;
+    }
+    onClose();
+  }, [busy, factsBlocked, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -285,8 +296,8 @@ export function DtContentPageDrawer(props: {
   }, [open, handleClose]);
 
   const { pager } = props;
-  const goPrev = !busy ? pager?.onPrev : undefined;
-  const goNext = !busy ? pager?.onNext : undefined;
+  const goPrev = !busy && factsBlocked == null ? pager?.onPrev : undefined;
+  const goNext = !busy && factsBlocked == null ? pager?.onNext : undefined;
   // Arrow keys page through the texts, unless the person is typing or choosing in a field.
   useEffect(() => {
     if (!open || (!goPrev && !goNext)) return;
@@ -311,6 +322,8 @@ export function DtContentPageDrawer(props: {
     Boolean(review?.html) &&
     !jobId &&
     (reviewState === "braucht_sie" || reviewState === "in_arbeit" || (reviewState === "fertig" && !review?.public.released));
+  /** The page went on without its Faktenauszug (skipped, failed, nothing on its topic): why, for the warning above the text. */
+  const missingFactsReason = pageFactsMissingReason(review?.page_facts);
   /** Shown in the header next to the status, as soon as the page has a text. */
   const wordCount = useMemo(() => (review?.html ? countContentWords(review.html) : 0), [review?.html]);
   const findings = useMemo(() => (review ? openFindings(review) : []), [review]);
@@ -782,20 +795,31 @@ export function DtContentPageDrawer(props: {
     toast.success(res.data.reason ? `Keywords eingetragen. ${res.data.reason}` : "Keywords eingetragen.", { duration: 10_000 });
   }
 
-  async function runThrough() {
+  /**
+   * „Weiterlaufen lassen“. A page that would be written without its Faktenauszug does not start:
+   * the question opens, and „Trotzdem starten“ sends the start again with `force`.
+   */
+  async function runThrough(force = false) {
     if (!base) return;
     setBusy("run_through");
     await settleSkipSteps();
     const res = await contentApi<ContentPageRunThroughResult>(`${base}/run-through`, {
       method: "POST",
-      body: { organisationId },
+      body: force ? { organisationId, force: true } : { organisationId },
     });
     setBusy(null);
     if (!res.ok) {
+      if (!force && res.code === PAGE_FACTS_BLOCKED_CODE) {
+        setFactsBlocked(res.message);
+        return;
+      }
+      setFactsBlocked(null);
       toast.error(res.message);
       return;
     }
+    setFactsBlocked(null);
     toast.success("Läuft weiter");
+    if (res.data.warning) toast.warning(res.data.warning, { duration: 10_000 });
     if (res.data.id) setJobId(res.data.id);
     onChangedRef.current();
   }
@@ -865,6 +889,15 @@ export function DtContentPageDrawer(props: {
   if (!mounted) return null;
 
   return createPortal(
+    <>
+    <DtContentPageFactsDialog
+      organisationId={organisationId}
+      message={open ? factsBlocked : null}
+      pages={1}
+      busy={busy === "run_through"}
+      onClose={() => setFactsBlocked(null)}
+      onForce={() => void runThrough(true)}
+    />
     <AnimatePresence>
       {open && page ? (
         <motion.div
@@ -1005,6 +1038,15 @@ export function DtContentPageDrawer(props: {
                           die Endabnahme als Schritt 8). Die aktuellen {CONTENT_STEP_COUNT} Schritte passen nicht dazu: bitte
                           „Zurücksetzen“ und neu starten.
                         </p>
+                      </div>
+                    ) : null}
+                    {missingFactsReason ? (
+                      <div
+                        role="status"
+                        className="flex gap-2 rounded-dt border border-orange-300/70 bg-orange-50 px-4 py-3 text-xs leading-relaxed text-orange-900 dark:border-orange-400/30 dark:bg-orange-500/10 dark:text-orange-100"
+                      >
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <p>Ohne Faktenauszug geschrieben: {missingFactsReason}</p>
                       </div>
                     ) : null}
                     {review.review_stop.status === "waiting" && review.public.state === "braucht_sie" && review.question_stop.status !== "waiting" ? (
@@ -1915,7 +1957,8 @@ export function DtContentPageDrawer(props: {
           </motion.aside>
         </motion.div>
       ) : null}
-    </AnimatePresence>,
+    </AnimatePresence>
+    </>,
     document.body,
   );
 }

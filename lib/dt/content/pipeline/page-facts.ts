@@ -6,6 +6,7 @@
  * Runs once per page as the first part of the Analyse step; „Zurücksetzen“ makes a new one.
  */
 import type Anthropic from "@anthropic-ai/sdk";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { blockedBlock, extractBlockedStatements, type BlockedStatement } from "@/lib/dt/content/pipeline/blocked";
 import {
@@ -16,6 +17,7 @@ import {
 } from "@/lib/dt/content/pipeline/page-facts-model";
 import { avatarBlock, joinPromptParts, pageBlock, type ContentPipelineContext } from "@/lib/dt/content/pipeline/prompts";
 import { buildCorpusPrompt, type WorkshopSectionStatus, type WorkshopSource } from "@/lib/dt/transcripts/workshop-model";
+import { loadWorkshopState } from "@/lib/dt/transcripts/workshop-store";
 
 export const PAGE_FACTS_USAGE_MODE = "content.facts";
 /** Up to 60 facts with their wording: about 6,000 tokens; 8,000 leaves room. */
@@ -134,6 +136,45 @@ export function evaluationSkipReason(status: WorkshopSectionStatus): string | nu
     default:
       return "Es gibt noch keine Anbieter-Auswertung der Gespräche. Bitte unter Transkripte „Anbieter auswerten“ laufen lassen und freigeben, dann die Seite zurücksetzen.";
   }
+}
+
+export const PAGE_FACTS_NO_CONVERSATIONS_WARNING =
+  "Keine Kundengespräche hochgeladen: Die Texte entstehen ohne Faktenauszug aus den Gesprächen.";
+
+/**
+ * Whether a page can get its Faktenauszug when it starts now. „block“: there are conversations,
+ * but the evaluation is missing, not approved or older than a conversation, so the run would
+ * write the page without the excerpt; the start asks first. „warn“: no conversations, or they
+ * could not be read; the page runs, the message says what is missing. „ok“: the excerpt is made.
+ */
+export type PageFactsReadiness = { level: "ok" | "block" | "warn"; message: string | null };
+
+export function pageFactsReadiness(input: {
+  sources: number;
+  status: WorkshopSectionStatus;
+  loadError: string | null;
+}): PageFactsReadiness {
+  const skipReason = input.sources > 0 ? evaluationSkipReason(input.status) : null;
+  if (skipReason) return { level: "block", message: skipReason };
+  // A failed read says nothing about whether there are conversations: its reason goes first.
+  if (input.loadError) return { level: "warn", message: input.loadError };
+  if (input.sources === 0) return { level: "warn", message: PAGE_FACTS_NO_CONVERSATIONS_WARNING };
+  return { level: "ok", message: null };
+}
+
+/** `pageFactsReadiness` for the organisation, read the way the Analyse's first part reads it (`runPageFactsPart`). */
+export async function loadPageFactsReadiness(service: SupabaseClient, organisationId: string): Promise<PageFactsReadiness> {
+  let sources = 0;
+  let status: WorkshopSectionStatus = "empty";
+  let loadError: string | null = null;
+  try {
+    const state = await loadWorkshopState(service, organisationId);
+    sources = state.sources.length;
+    status = state.anbieter.status;
+  } catch (error) {
+    loadError = `Die Gespräche konnten nicht gelesen werden: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  return pageFactsReadiness({ sources, status, loadError });
 }
 
 /** The stored excerpt of a finished call. */

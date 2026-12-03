@@ -14,6 +14,7 @@ import { DtContentDuplicatesCard } from "@/components/dt/content/dt-content-dupl
 import { DtContentKeywordsOverview } from "@/components/dt/content/dt-content-keywords-overview";
 import { DtContentOrgQuestionsCard } from "@/components/dt/content/dt-content-org-questions-card";
 import { DtContentPageDrawer } from "@/components/dt/content/dt-content-page-drawer";
+import { DtContentPageFactsDialog } from "@/components/dt/content/dt-content-page-facts-dialog";
 import { ZielgruppenBudgetWarning } from "@/components/dt/content/dt-content-zielgruppen-panel";
 import { DtContentPagesSourceCard } from "@/components/dt/content/dt-content-pages-source-card";
 import { DtContentPagesToolbar } from "@/components/dt/content/dt-content-pages-toolbar";
@@ -32,6 +33,7 @@ import { defaultAvatarOptionId } from "@/lib/dt/agents/mix";
 import type { ContentAvatarOption } from "@/lib/dt/content/load-sources";
 import type { ContentTextSettings, ContentTextSettingsSuggestion } from "@/lib/dt/content/mapping";
 import { CONTENT_PAGE_TYPE_LABELS, type ContentPageType } from "@/lib/dt/content/page-types";
+import { PAGE_FACTS_BLOCKED_CODE } from "@/lib/dt/content/pipeline/page-facts-model";
 import { CONTENT_STEP_COUNT } from "@/lib/dt/content/pipeline/steps";
 import {
   EMPTY_CONTENT_PAGE_FILTER,
@@ -115,6 +117,8 @@ export function DtContentWorkspace(props: {
   );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [starting, setStarting] = useState(false);
+  /** A start refused for the Faktenauszug: its reason and pages, waiting for „Trotzdem starten“. */
+  const [factsBlocked, setFactsBlocked] = useState<{ message: string; slugs: string[] } | null>(null);
   const [resetting, setResetting] = useState<"reset" | "delete" | "all" | null>(null);
   /** Which bulk action waits for the person's confirmation in the modal; „all“ is the whole tool. */
   const [confirmBulk, setConfirmBulk] = useState<"reset" | "delete" | "all" | null>(null);
@@ -403,15 +407,39 @@ export function DtContentWorkspace(props: {
           return;
         }
       }
-      const res = await contentApi<ContentRunThroughResult>("/api/dt/content/run-through", {
-        method: "POST",
-        body: { organisationId, pages: slugs },
-      });
-      if (!res.ok) {
-        toast.error(res.message);
+      await runThroughPages(slugs, false);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  /**
+   * One start request for these pages. Pages that would be written without their Faktenauszug
+   * start nothing: the question opens, and „Trotzdem starten“ sends the same pages with `force`.
+   */
+  async function runThroughPages(slugs: string[], force: boolean) {
+    const res = await contentApi<ContentRunThroughResult>("/api/dt/content/run-through", {
+      method: "POST",
+      body: force ? { organisationId, pages: slugs, force: true } : { organisationId, pages: slugs },
+    });
+    if (!res.ok) {
+      if (!force && res.code === PAGE_FACTS_BLOCKED_CODE) {
+        setFactsBlocked({ message: res.message, slugs });
         return;
       }
-      announceRun(res.data);
+      setFactsBlocked(null);
+      toast.error(res.message);
+      return;
+    }
+    setFactsBlocked(null);
+    announceRun(res.data);
+  }
+
+  async function startWithoutPageFacts() {
+    if (!factsBlocked || starting) return;
+    setStarting(true);
+    try {
+      await runThroughPages(factsBlocked.slugs, true);
     } finally {
       setStarting(false);
     }
@@ -530,6 +558,7 @@ export function DtContentWorkspace(props: {
           ? data.skipped.map((s) => `${s.page}: ${s.reason}`).join(" · ")
           : undefined,
     });
+    if (data.warning) toast.warning(data.warning, { duration: 10_000 });
     setSelected(new Set());
     void loadOverview();
   }
@@ -984,6 +1013,15 @@ export function DtContentWorkspace(props: {
           </div>
         ) : null}
       </CenteredModal>
+
+      <DtContentPageFactsDialog
+        organisationId={organisationId}
+        message={factsBlocked?.message ?? null}
+        pages={factsBlocked?.slugs.length ?? 0}
+        busy={starting}
+        onClose={() => setFactsBlocked(null)}
+        onForce={() => void startWithoutPageFacts()}
+      />
 
       <DtContentPageDrawer
         organisationId={organisationId}

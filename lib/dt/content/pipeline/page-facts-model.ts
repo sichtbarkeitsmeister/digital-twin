@@ -127,6 +127,27 @@ export function pageFactsBlock(pageFacts: Pick<ContentPageFacts, "facts"> | null
   ].join("\n");
 }
 
+/**
+ * Why the page went on without a Faktenauszug, for the warning in the page window: skipped on
+ * purpose, the call failed, or the conversations had nothing on this page's topic. Null when it
+ * has facts, or when there are no conversations to pull from.
+ */
+export function pageFactsMissingReason(
+  pageFacts: Pick<ContentPageFacts, "facts" | "conversations" | "error" | "skipped"> | null | undefined,
+): string | null {
+  if (!pageFacts) return null;
+  if (pageFacts.skipped) return pageFacts.skipped;
+  if (pageFacts.error) return pageFacts.error;
+  if (pageFacts.facts.length === 0 && pageFacts.conversations > 0) return "In den Gesprächen steht nichts zum Thema dieser Seite.";
+  return null;
+}
+
+/**
+ * The `code` of a refused start (`startContentRun`, HTTP 409): the page would be written without
+ * its Faktenauszug. The window asks, and „Trotzdem starten“ sends the start again with `force`.
+ */
+export const PAGE_FACTS_BLOCKED_CODE = "page_facts_blocked";
+
 /** „18 Fakten aus 3 Gesprächen“ for the page window. */
 export function pageFactsSummary(pageFacts: ContentPageFacts): string {
   if (pageFacts.error) return "Faktenauszug fehlgeschlagen";

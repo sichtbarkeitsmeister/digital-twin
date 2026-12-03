@@ -123,11 +123,15 @@ export type ContentJobRef = {
 export type ContentRunThroughResult = {
   jobs: ContentJobRef[];
   skipped: Array<{ page: string; reason: string }>;
+  /** The pages started without a Faktenauszug from the conversations (none uploaded); null otherwise. */
+  warning?: string | null;
 };
 
 export type ContentPageRunThroughResult = {
   id: string;
   status_url: string;
+  /** The page started without a Faktenauszug from the conversations (none uploaded); null otherwise. */
+  warning?: string | null;
 };
 
 export type ContentFinding = {
@@ -594,7 +598,14 @@ export type ContentReadinessResult = {
 };
 
 /** What `/api/dt/content/*` returns to the browser. */
-export type ContentApiResponse<T> = { ok: true; data: T } | { ok: false; message: string };
+export type ContentApiResponse<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      message: string;
+      /** Set where the window can act on the error: `page_facts_blocked` asks, then starts again with `force`. */
+      code?: string;
+    };
 
 /** `GET` / `PUT /api/dt/content/contact`: the organisation's Kontaktdaten (shared with the Firmenprofil). */
 export type ContentContactResult = {
