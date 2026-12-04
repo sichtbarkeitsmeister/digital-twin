@@ -4,6 +4,7 @@
  * A step the editor switched off for the page goes through `skipContentStep` instead.
  */
 
+import type Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { defaultAvatarOptionId } from "@/lib/dt/agents/mix";
@@ -72,6 +73,14 @@ import {
 import { keepPendingPlaceholders } from "@/lib/dt/content/pipeline/kunde-prueft";
 import { PAGE_FACTS_USAGE_MODE, emptyPageFacts, evaluationSkipReason, pageFactsFromCall, pageFactsPrompt } from "@/lib/dt/content/pipeline/page-facts";
 import { readPageFacts, withoutPageFacts, type ContentPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import { CONTENT_RESEARCH_USAGE_MODE, EXISTING_TEXT_MAX_CHARS, runContentResearch } from "@/lib/dt/content/pipeline/research";
+import {
+  CONTENT_RESEARCH_MAX_MS,
+  contentResearchDue,
+  readContentResearch,
+  withoutContentResearch,
+  type ContentPageResearch,
+} from "@/lib/dt/content/pipeline/research-model";
 import {
   contentStepSpec,
   keptPassages,
@@ -152,8 +161,6 @@ export type StepOutcome = {
   costEur: number;
 };
 
-/** How much of the live page's text the prompts see (pages taken over from the crawl). */
-const EXISTING_TEXT_MAX_CHARS = 20_000;
 /**
  * How much of an uploaded Word text the prompts see. 6.000 characters (about 900 words) cut a
  * normal service page in half; unlike the crawl text, which is page chrome plus body and only a
@@ -216,12 +223,17 @@ export async function loadContext(
   // The editable texts (Texter prompt, Textvorlagen, step instructions) are read for every
   // step, so a save under Globale Prompts reaches the next step without a deploy. So are the
   // client data: the Kontaktdaten and the Kundenwünsche (settings row and page row).
+  // The Analyse's row holds the Faktenauszug and the Recherche, made before the Analyse and kept
+  // whatever the row's status is. The Recherche's live text (web_fetch) replaces the crawl text.
+  const analyseOutput = steps.find((row) => row.step === CONTENT_STEP_ANALYSE)?.output;
+  const research = readContentResearch(analyseOutput);
+  const liveText = page.source === "crawl" ? (research?.live_text ?? null) : null;
   const [{ data: organisation }, settingsRow, anbieter, outlinePages, existingText, typePrompts, texterPrompt, stepPrompts, contactData, pool] = await Promise.all([
     service.from("organisations").select("name").eq("id", page.organisation_id).maybeSingle(),
     loadContentSettings(service, page.organisation_id),
     loadContentAnbieterSources(service, page.organisation_id),
     loadContentPageOutline(service, page.organisation_id),
-    loadExistingText(service, page),
+    liveText ?? loadExistingText(service, page),
     loadContentTypePromptsForRun(service),
     loadTexterPrompt(service),
     loadContentStepPrompts(service),
@@ -272,11 +284,10 @@ export async function loadContext(
 
   const outputs: ContentPipelineContext["outputs"] = {};
   for (const row of steps) {
-    // The Analyse's row also holds the Faktenauszug; the prompts quote the Analyse without it.
-    if (row.status === "done" || row.status === "waiting") outputs[row.step] = withoutPageFacts(row.output);
+    // The Analyse's row also holds the Faktenauszug and the Recherche; the prompts quote the Analyse without them.
+    if (row.status === "done" || row.status === "waiting") outputs[row.step] = withoutContentResearch(withoutPageFacts(row.output));
   }
-  // Made before the Analyse and kept in its row whatever the row's status is.
-  const pageFacts = readPageFacts(steps.find((row) => row.step === CONTENT_STEP_ANALYSE)?.output);
+  const pageFacts = readPageFacts(analyseOutput);
 
   // A page whose Seitenstruktur named no link targets (crawl pages, an Excel row without Hauptsilo) would get
   // no internal link at all: its targets are the best fitting other pages of the table.
@@ -336,6 +347,7 @@ export async function loadContext(
         anbieterText: [...anbieter.sections.map((s) => s.current), ...(pageFacts?.facts ?? []).map((f) => f.fact)].join("\n"),
       }),
       pageFacts,
+      research,
       wishes: {
         organisation: parseClientWishes(settingsRow.client_wishes),
         page: parseClientWishes(page.client_wishes),
@@ -592,6 +604,12 @@ export async function runContentStep(
     // First the Faktenauszug from the conversations; the Analyse itself follows in the next turn.
     return runPageFactsPart({ service, page, def, context, avatarId, models: models[def.tier], timeoutMs });
   }
+  const priorOutput = steps.find((s) => s.step === step)?.output;
+  if (def.step === CONTENT_STEP_ANALYSE && contentResearchDue(priorOutput)) {
+    // Then the Recherche (live page, web search); the Analyse follows in the next turn.
+    const researched = await runResearchPart({ service, page, def, context, avatarId, models: models[def.tier], timeoutMs, priorOutput });
+    if (researched) return researched;
+  }
   const spec = contentStepSpec(step, context);
   const deadline = Date.now() + (timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS);
   const recordCall = (call: ModelCall) =>
@@ -710,19 +728,25 @@ export async function runContentStep(
   const { pagePatch, stepStatus, halted } = patch;
   pagePatch.cost_eur = roundEur(num(page.cost_eur) + costEur);
   const settled = await settleQuestionPlan(service, page, patch, output);
-  // The Analyse's row keeps the Faktenauszug made before it, and its tokens and cost.
+  // The Analyse's row keeps the Faktenauszug and the Recherche made before it, and their tokens
+  // and cost (the page has them already).
   const facts = def.step === CONTENT_STEP_ANALYSE ? context.pageFacts ?? null : null;
-  const storedOutput = facts ? { ...settled, page_facts: facts } : settled;
+  const research = def.step === CONTENT_STEP_ANALYSE ? context.research ?? null : null;
+  const storedOutput = {
+    ...(settled as Record<string, unknown>),
+    ...(facts ? { page_facts: facts } : {}),
+    ...(research ? { research } : {}),
+  };
 
   await upsertStep(service, page, step, {
     status: stepStatus,
-    output: storedOutput,
+    output: facts || research ? storedOutput : settled,
     model,
-    input_tokens: usage.inputTokens + (facts?.input_tokens ?? 0),
-    output_tokens: usage.outputTokens + (facts?.output_tokens ?? 0),
-    cache_write_tokens: usage.cacheWriteTokens + (facts?.cache_write_tokens ?? 0),
-    cache_read_tokens: usage.cacheReadTokens + (facts?.cache_read_tokens ?? 0),
-    cost_eur: roundEur(costEur + (facts?.cost_eur ?? 0)),
+    input_tokens: usage.inputTokens + (facts?.input_tokens ?? 0) + (research?.input_tokens ?? 0),
+    output_tokens: usage.outputTokens + (facts?.output_tokens ?? 0) + (research?.output_tokens ?? 0),
+    cache_write_tokens: usage.cacheWriteTokens + (facts?.cache_write_tokens ?? 0) + (research?.cache_write_tokens ?? 0),
+    cache_read_tokens: usage.cacheReadTokens + (facts?.cache_read_tokens ?? 0) + (research?.cache_read_tokens ?? 0),
+    cost_eur: roundEur(costEur + (facts?.cost_eur ?? 0) + (research?.cost_eur ?? 0)),
     error: null,
     stop_reason: stopReason,
     finished_at: new Date().toISOString(),
@@ -832,6 +856,90 @@ export async function runPageFactsPart(input: {
     if (error) throw new Error(contentDbErrorMessage(error, "Seite konnte nicht gespeichert werden"));
   }
   return { step: def.step, halted: false, partial: true, model, costEur: 0 };
+}
+
+/**
+ * The second part of the Analyse step: the Recherche (`research.ts`). One call with web fetch
+ * (the page's live URL, crawl pages only) and web search (up to three searches); the result is
+ * saved in the step row next to the Faktenauszug and the step hands back `partial`, so the Analyse
+ * runs in the next loop turn with its own time and reads the live text and the two lists. The
+ * call is billed like the Aktualitätsprüfung's research: tokens plus the search fee, on the step
+ * and the page, and recorded with its searches and fetches. An error or a time-out never stops
+ * the page: the error is stored and the Analyse runs as before. Null when the Recherche is
+ * switched off (`DT_CONTENT_RESEARCH=off`): then nothing is called or stored.
+ */
+export async function runResearchPart(input: {
+  service: SupabaseClient;
+  page: ContentPageRow;
+  def: ContentStepDefinition;
+  context: ContentPipelineContext;
+  avatarId: string | null;
+  models: string[];
+  timeoutMs: number | undefined;
+  /** The Analyse row's output so far (the Faktenauszug), kept beside the Recherche. */
+  priorOutput: unknown;
+  env?: Record<string, string | undefined>;
+  /** Tests hand in a client pointed at the local fake API. */
+  anthropic?: Anthropic;
+}): Promise<StepOutcome | null> {
+  const { service, page, def, context } = input;
+  const timeoutMs = Math.min(CONTENT_RESEARCH_MAX_MS, input.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS);
+  let research: ContentPageResearch | null;
+  try {
+    research = await runContentResearch({
+      context,
+      models: input.models,
+      timeoutMs,
+      env: input.env,
+      anthropic: input.anthropic,
+      onCall: (call) =>
+        recordLlmUsageEvent(service, {
+          organisationId: page.organisation_id,
+          userId: page.started_by,
+          agentId: input.avatarId,
+          mode: CONTENT_RESEARCH_USAGE_MODE,
+          via: "direct",
+          model: call.model,
+          ...usageEventTokens(call.usage),
+          webSearchRequests: call.web.webSearchRequests,
+          webFetchRequests: call.web.webFetchRequests,
+        }),
+    });
+  } catch (error) {
+    // `runContentResearch` catches the call's errors itself; this is the last line of defence.
+    console.warn("[content] Recherche failed:", error instanceof Error ? error.message : error);
+    research = null;
+  }
+  if (!research) return null;
+
+  if (!(await pageStillOurs(service, page))) {
+    return { step: def.step, halted: true, discarded: true, model: research.model ?? "", costEur: research.cost_eur };
+  }
+  const facts = context.pageFacts ?? null;
+  const prior =
+    input.priorOutput && typeof input.priorOutput === "object" && !Array.isArray(input.priorOutput)
+      ? (input.priorOutput as Record<string, unknown>)
+      : {};
+  await upsertStep(service, page, def.step, {
+    status: "pending",
+    output: { ...prior, research },
+    model: research.model ?? (facts?.model || null),
+    input_tokens: (facts?.input_tokens ?? 0) + research.input_tokens,
+    output_tokens: (facts?.output_tokens ?? 0) + research.output_tokens,
+    cache_write_tokens: (facts?.cache_write_tokens ?? 0) + research.cache_write_tokens,
+    cache_read_tokens: (facts?.cache_read_tokens ?? 0) + research.cache_read_tokens,
+    cost_eur: roundEur((facts?.cost_eur ?? 0) + research.cost_eur),
+    error: null,
+    finished_at: null,
+  });
+  if (research.cost_eur > 0) {
+    const { error } = await service
+      .from("dt_content_pages")
+      .update({ cost_eur: roundEur(num(page.cost_eur) + research.cost_eur) })
+      .eq("id", page.id);
+    if (error) throw new Error(contentDbErrorMessage(error, "Seite konnte nicht gespeichert werden"));
+  }
+  return { step: def.step, halted: false, partial: true, model: research.model ?? "", costEur: 0 };
 }
 
 /**

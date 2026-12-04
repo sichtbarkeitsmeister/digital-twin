@@ -38,6 +38,7 @@ import { CLIENT_WISHES_TEXT_MAX } from "@/lib/dt/content/client-wishes";
 import { createLatestWinsQueue } from "@/lib/dt/content/latest-wins-queue";
 import { findingKey, findingTargetBlock, findingTargetBlocks, markNewSentences } from "@/lib/dt/content/finding-target";
 import { freshnessSendBackLine, freshnessSourceLabel, isWebUrl } from "@/lib/dt/content/freshness";
+import { liveTextSourceLabel } from "@/lib/dt/content/pipeline/research-model";
 import { countContentWords, htmlToPlainText, parseBlocksFromHtml } from "@/lib/dt/content/render";
 import {
   CONTENT_PAGE_TYPE_LABELS,
@@ -1207,6 +1208,105 @@ export function DtContentPageDrawer(props: {
                                 ))}
                               </ul>
                             </div>
+                          ) : null}
+                        </div>
+                      </details>
+                    ) : null}
+
+                    {review.research ? (
+                      <details className="group rounded-dt border border-sbkm-navy/10 bg-white/70 dark:border-white/10 dark:bg-white/[0.04]">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-semibold text-sbkm-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sbkm-mint/45 dark:text-white">
+                          <span>
+                            Recherche
+                            <span className="ml-2 font-normal text-sbkm-ink-600 dark:text-white/60">
+                              {review.research.questions.length} {review.research.questions.length === 1 ? "Frage" : "Fragen"} ·{" "}
+                              {review.research.searches} {review.research.searches === 1 ? "Suche" : "Suchen"}
+                            </span>
+                          </span>
+                          <ChevronDown className="size-4 shrink-0 transition-transform duration-150 group-open:rotate-180" aria-hidden />
+                        </summary>
+                        <div className="grid gap-3 border-t border-sbkm-navy/8 px-4 py-3 text-sm dark:border-white/8">
+                          <p className="text-xs text-sbkm-ink-600 dark:text-white/60">
+                            Vor der Analyse: die Live-Seite und eine Websuche zum Thema. Die Ergebnisse fließen nur in Blickwinkel und
+                            Fragen der Analyse, nie als Fakten über den Kunden. „Zurücksetzen“ recherchiert neu.
+                          </p>
+                          {liveTextSourceLabel(review.research.live_text_source) ? (
+                            <p className="text-xs text-sbkm-navy dark:text-white">
+                              <span className="font-semibold">Quelle bisheriger Text:</span>{" "}
+                              {liveTextSourceLabel(review.research.live_text_source)}
+                              {review.research.live_text_source === "web_fetch" ? (
+                                <span className="text-sbkm-ink-600 dark:text-white/60">
+                                  {" "}
+                                  ({review.research.live_text_chars.toLocaleString("de-DE")} Zeichen)
+                                </span>
+                              ) : null}
+                            </p>
+                          ) : null}
+                          {review.research.errors.length > 0 ? (
+                            <ul className="grid gap-0.5 text-xs text-orange-800 dark:text-orange-200">
+                              {review.research.errors.map((e, i) => (
+                                <li key={i}>{e}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {review.research.questions.length > 0 ? (
+                            <div className="grid gap-1">
+                              <p className="text-xs font-semibold text-sbkm-navy dark:text-white">Fragen der Nutzer</p>
+                              <ol className="grid list-decimal gap-1.5 pl-5 text-sbkm-navy dark:text-white">
+                                {review.research.questions.map((q, i) => (
+                                  <li key={i}>
+                                    {q.text}
+                                    {q.source_url && isWebUrl(q.source_url) ? (
+                                      <a
+                                        href={q.source_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="ml-1.5 inline-flex min-w-0 max-w-full items-center gap-1 align-baseline text-xs text-sbkm-ink-600 underline-offset-2 hover:underline dark:text-white/60"
+                                        title={q.source_url}
+                                      >
+                                        <span className="truncate">
+                                          {freshnessSourceLabel({
+                                            url: q.source_url,
+                                            title: review.research?.sources.find((s) => s.url === q.source_url)?.title ?? null,
+                                          })}
+                                        </span>
+                                        <ExternalLink className="size-3 shrink-0" aria-hidden />
+                                      </a>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          ) : null}
+                          {review.research.angles.length > 0 ? (
+                            <div className="grid gap-1">
+                              <p className="text-xs font-semibold text-sbkm-navy dark:text-white">Blickwinkel der rankenden Seiten</p>
+                              <ul className="grid list-disc gap-1 pl-5 text-xs text-sbkm-ink-600 dark:text-white/60">
+                                {review.research.angles.map((a, i) => (
+                                  <li key={i}>
+                                    {a.text}
+                                    {a.source_url && isWebUrl(a.source_url) ? (
+                                      <a
+                                        href={a.source_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="ml-1 inline-flex items-center gap-1 align-baseline underline-offset-2 hover:underline"
+                                        title={a.source_url}
+                                      >
+                                        <ExternalLink className="size-3 shrink-0" aria-label="Quelle" />
+                                      </a>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                          {review.research.queries.length > 0 || review.research.cost_eur > 0 ? (
+                            <p className="text-xs text-sbkm-ink-600 dark:text-white/60">
+                              {review.research.queries.length > 0 ? `Suchanfragen: ${review.research.queries.join(" · ")}` : ""}
+                              {review.research.queries.length > 0 && review.research.cost_eur > 0 ? " · " : ""}
+                              {review.research.cost_eur > 0 ? `Kosten: ${formatEur(review.research.cost_eur)}` : ""}
+                            </p>
                           ) : null}
                         </div>
                       </details>

@@ -20,6 +20,7 @@
     "test:content-page-health": "tsx scripts/test-content-page-health.ts",
     "test:content-step-truncation": "tsx scripts/test-content-step-truncation.ts",
     "test:content-page-facts": "tsx scripts/test-content-page-facts.ts",
+    "test:content-research": "tsx scripts/test-content-research.ts",
     "test:content-prompt-cache": "tsx scripts/test-content-prompt-cache.ts",
     "test:content-kunde-prueft": "tsx scripts/test-content-kunde-prueft.ts",
     "test:content-format-limits": "tsx scripts/test-content-format-limits.ts",

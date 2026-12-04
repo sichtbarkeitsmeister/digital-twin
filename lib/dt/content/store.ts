@@ -6,6 +6,7 @@
 
 import { kundePrueftQuestionsInNotes } from "@/lib/dt/content/pipeline/kunde-prueft";
 import { pageFactsSummary, readPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
+import { readContentResearch } from "@/lib/dt/content/pipeline/research-model";
 import { reviewExistingInventory } from "@/lib/dt/content/pipeline/existing-inventory";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -1723,8 +1724,27 @@ export function buildReview(
     skip_steps: page.skip_steps,
     steps: stepList(steps, page),
     page_facts: reviewPageFacts(steps),
+    research: reviewContentResearch(steps),
     existing_inventory: reviewExistingInventory(page, steps),
     actions: pageActions(page),
+  };
+}
+
+/** The Recherche for the page window: the source of the existing text, the questions and angles with their sources; no live text. */
+export function reviewContentResearch(steps: readonly ContentStepRow[]): ContentReview["research"] {
+  const research = readContentResearch(steps.find((s) => s.step === CONTENT_STEP_ANALYSE)?.output);
+  if (!research) return null;
+  return {
+    live_text_source: research.live_text_source,
+    live_text_chars: research.live_text_chars,
+    questions: research.questions,
+    angles: research.angles,
+    sources: research.sources,
+    queries: research.queries,
+    searches: research.searches,
+    fetches: research.fetches,
+    errors: research.errors,
+    cost_eur: research.cost_eur,
   };
 }
 
