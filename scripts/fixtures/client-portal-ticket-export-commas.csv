@@ -1,0 +1,5 @@
+Ticket-Nr.;"Betreff, kurz";Beschreibung;Status;Erledigt am
+5101;SEO, Texte, Bilder;Meta-Titel, Beschreibungen, Alt-Texte, Überschriften, interne Links, Weiterleitungen, Sitemap geprüft, angepasst und eingereicht;Erledigt;02.12.2026
+5102;Formular, Mail;Pflichtfelder, Fehlermeldungen, Bestätigungsmail, Spam-Schutz, Datenschutzhinweis, Testanfrage;Closed – Won't fix;03.12.2026
+5103;Bilder, Galerie;"Komprimiert; WebP, Lazy Loading, Größen, Zuschnitte, Bildtitel";Fertig zur Abnahme;04.12.2026
+5104;Ladezeit, Caching, CDN;Cache-Regeln, Minify, Preload, Fonts, Skripte, Plugins, Datenbank, Bilder, Server;Fertig;05.12.2026
