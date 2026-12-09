@@ -69,6 +69,7 @@
     "test:first-conversation": "tsx scripts/test-first-conversation.ts",
     "test:dt-onboarding": "tsx scripts/test-dt-onboarding.ts",
     "test:client-portal-phases": "tsx scripts/test-client-portal-phases.ts",
+    "test:client-portal-results": "tsx scripts/test-client-portal-results.ts",
     "test:org-crawl-prefill": "tsx scripts/test-org-crawl-prefill.ts",
     "test:meeting-briefing": "tsx scripts/test-meeting-briefing.ts",
     "test:survey-paste-retry": "tsx scripts/test-survey-paste-retry.ts",

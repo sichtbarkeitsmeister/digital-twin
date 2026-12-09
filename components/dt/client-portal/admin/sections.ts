@@ -1,3 +1,4 @@
+import { BaselineSection } from "@/components/dt/client-portal/admin/baseline-section";
 import { PortalSettingsSection } from "@/components/dt/client-portal/admin/portal-settings-section";
 import type { ClientPortalAdminSection } from "@/components/dt/client-portal/admin/types";
 
@@ -13,4 +14,5 @@ export const CLIENT_PORTAL_ADMIN_SECTIONS: readonly ClientPortalAdminSection[] =
       "Freischaltung, Projektstand, Phase, Onlinegang, Projektleitung und digitaler Zwilling. Der Kunde kann hier nichts ändern.",
     Component: PortalSettingsSection,
   },
+  { id: "baseline", title: "Ausgangswert", description: "Startwerte zum Projektstart. Ergebnisse vergleichen immer heute mit diesen Werten, nie mit dem Vormonat.", Component: BaselineSection },
 ];
