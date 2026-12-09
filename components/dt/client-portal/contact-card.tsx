@@ -37,7 +37,7 @@ export function ContactCard({ ctx, className }: { ctx: ClientPortalViewContext; 
           ) : null}
         </p>
       ) : null}
-      <Link href={ctx.hrefs.requests} className={cn(cpButtonPrimary, "mt-3 w-full")}>
+      <Link href={`${ctx.hrefs.requests}#nachricht-schreiben`} className={cn(cpButtonPrimary, "mt-3 w-full")}>
         <MessageSquare className="size-4" aria-hidden />
         Nachricht schreiben
       </Link>

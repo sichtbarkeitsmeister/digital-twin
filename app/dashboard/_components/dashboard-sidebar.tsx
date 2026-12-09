@@ -20,6 +20,7 @@ import {
   Sparkles,
   Users,
   Mail,
+  MessageSquare,
   Phone,
   ScanSearch,
   ScrollText,
@@ -237,6 +238,7 @@ export function DashboardSidebar({
       showDot: pendingCompanyProfileEditsCount > 0,
       match: (pathname: string) => pathname.startsWith("/dashboard/admin/company-edits"),
     },
+    { label: "Kundenbereich-Nachrichten", href: "/dashboard/admin/kundenbereich-nachrichten", icon: MessageSquare },
     {
       label: "Plattform-Übersicht",
       href: "/dashboard/admin/organisations",
