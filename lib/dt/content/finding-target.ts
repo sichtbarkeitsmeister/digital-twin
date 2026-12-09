@@ -5,7 +5,7 @@
 import { htmlToPlainText, type ContentTextBlock } from "@/lib/dt/content/render";
 import type { ContentFinding } from "@/lib/dt/content/types";
 
-const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO)[^\]]*\]/giu;
+const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO|VERTRAUENSELEMENTE)[^\]]*\]/giu;
 
 function plain(block: Pick<ContentTextBlock, "heading" | "html">): string {
   return `${block.heading ?? ""}\n${htmlToPlainText(block.html)}`.replace(/[ \t]+/g, " ");

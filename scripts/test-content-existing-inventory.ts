@@ -434,7 +434,7 @@ async function rerunTests() {
 
   const good = await run(stub(fixed));
   assert.deepEqual(good.check.missing, [], "the rerun brought it back");
-  assert.equal((good.output as { blocks: ContentTextBlock[] }).blocks.map((b) => b.id).join(","), "hero,werkstatt,preis", "the retry's text is taken");
+  assert.equal((good.output as { blocks: ContentTextBlock[] }).blocks.map((b) => b.id).join(","), "hero,vertrauenselemente,werkstatt,preis", "the retry's text is taken (with the trust bar after the hero)");
   assert.ok(users[0]!.startsWith(spec.user) && users[0]!.includes("Aus „Übernommene Inhalte“ fehlt: [p2] Zahl 1500."), "the note follows the step's prompt");
   assert.ok(users[0]!.includes("[Abschnitt werkstatt]"), "with the first attempt");
 

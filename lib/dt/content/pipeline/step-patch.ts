@@ -34,6 +34,7 @@ import { contentGapQuestions, findContentGaps } from "@/lib/dt/content/pipeline/
 import { ContentLlmError } from "@/lib/dt/content/pipeline/llm";
 import { isKeepGuardFinding, withKeepGuardFindings } from "@/lib/dt/content/pipeline/keep-guard";
 import { isRoleGuardFinding, withRoleGuardFindings } from "@/lib/dt/content/pipeline/role-guard";
+import { placeTrustElementsBlock, trustHeadingFindings, withTrustHeadingFindings } from "@/lib/dt/content/trust-elements";
 import { isKeptFinding, type ContentQuestionStop } from "@/lib/dt/content/pipeline/question-stop";
 import {
   CONTENT_HERO_BLOCK_ID,
@@ -496,6 +497,13 @@ export function stepPatchFor(
     if (noH1) pagePatch.findings = [...without, noH1];
     else if (without.length !== base.length) pagePatch.findings = without;
   }
+  // Likewise a heading that announces a section of its own for the trust elements („Warum wir“,
+  // „Ihre Vorteile“ …): reported on the latest text, never rewritten (trust-elements.ts).
+  if (def.writesText && typeof pagePatch.html === "string") {
+    const base = (pagePatch.findings as ContentFinding[] | undefined) ?? [...(current.findings ?? [])];
+    const next = withTrustHeadingFindings(base, trustHeadingFindings(savedBlocks(pagePatch)));
+    if (pagePatch.findings !== undefined || next.length !== base.length || next.some((f, i) => f !== base[i])) pagePatch.findings = next;
+  }
   // „So lassen“: a point the editor left as it is does not come back, whichever step names it.
   const kept = current.question_stop?.kept ?? [];
   if (kept.length > 0) {
@@ -591,7 +599,8 @@ export function skippedStepPatch(
   if (def.key === "seo") {
     const live = options.live;
     if (!live) throw new ContentLlmError(liveTextFailureMessage("Die Seite hat keine Live-URL aus dem Crawl"), false);
-    const blocks = page.skip_steps.includes("hormozi") ? [...live.ingested.blocks] : ensureHeroPlaceholder(live.ingested.blocks);
+    // The live text gets the trust bar right after the hero, as the SEO step's text would.
+    const blocks = placeTrustElementsBlock(page.skip_steps.includes("hormozi") ? [...live.ingested.blocks] : ensureHeroPlaceholder(live.ingested.blocks));
     if (blocks.length === 0) {
       throw new ContentLlmError(
         live.source === "upload" ? uploadTextFailureMessage("Die Datei enthält keinen Text") : liveTextFailureMessage("Die Seite enthält keinen Text"),

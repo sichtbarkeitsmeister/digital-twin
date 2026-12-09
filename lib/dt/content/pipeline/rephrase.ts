@@ -12,6 +12,7 @@
 
 import { stripCodeFences } from "@/lib/ai/anthropic-helpers";
 import { CONTENT_MAX_BLOCK_HTML, parseBlocksFromHtml, renderBlocksHtml, sanitizeBlockHtml, type ContentTextBlock } from "@/lib/dt/content/render";
+import { isTrustElementsBlock } from "@/lib/dt/content/trust-elements";
 
 /** Characters of plain text per Grok call: short enough to answer in well under a minute. */
 export const REPHRASE_CHUNK_CHARS = 1_800;
@@ -25,7 +26,7 @@ const MAX_CHUNK_BLOCKS = 4;
 
 export const REPHRASE_SYSTEM = `Du überarbeitest den fertigen Seitentext sprachlich.
 Formuliere Sätze um, die nach typischen KI-Mustern klingen (gleichförmiger Rhythmus, Floskeln, Dreierlisten als Reflex, Nominalstil). Sätze, die bereits natürlich klingen, darfst du stehen lassen.
-Behalte unverändert: HTML-Blöcke und ids, H1, alle Überschriften (auch Fragen-Überschriften), alle Fakten, Namen, Zahlen, die Keywords aus dem Block ‚Keywords‘, [LINK: …], [BITTE PRÜFEN: …], [FOTO: …], [QUELLE …], [DATUM], Handlungsaufforderungen mit Kontaktweg. Unverändert bleiben außerdem: Fachbegriffe und ihre Erklärungen, wörtliche Zitate und Leitsätze, Hinweise wie ‚Einzelfall‘ oder ‚keine Zusage‘ und Formulierungen, die typische Kundenfragen wiedergeben.
+Behalte unverändert: HTML-Blöcke und ids, H1, alle Überschriften (auch Fragen-Überschriften), alle Fakten, Namen, Zahlen, die Keywords aus dem Block ‚Keywords‘, [LINK: …], [BITTE PRÜFEN: …], [FOTO: …], [QUELLE …], [DATUM], [VERTRAUENSELEMENTE], Handlungsaufforderungen mit Kontaktweg. Unverändert bleiben außerdem: Fachbegriffe und ihre Erklärungen, wörtliche Zitate und Leitsätze, Hinweise wie ‚Einzelfall‘ oder ‚keine Zusage‘ und Formulierungen, die typische Kundenfragen wiedergeben.
 Natürliches Deutsch: Satzlängen mischen, keine Werbe-Floskeln (Endlich, wirklich, nicht nur eine Floskel, sprechen eine klare Sprache, Machen Sie noch heute den ersten Schritt).
 Achte auf fehlerfreie Rechtschreibung, Grammatik und Zeichensetzung nach der amtlichen deutschen Rechtschreibung. Wenn du einen Satz umformulierst oder kürzt, prüfe danach den ganzen Satz:
 - Verb, Artikel und Endungen passen zum neuen Subjekt („Möglich ist die Abgabe …“, nicht „Möglich sind die Abgabe …“).
@@ -131,8 +132,12 @@ export function blockPlainText(block: Pick<ContentTextBlock, "html">): string {
     .trim();
 }
 
-/** Blocks with real body text; the H1, the hero sentence and one-liners are left as they are. */
+/**
+ * Blocks with real body text; the H1, the hero sentence, one-liners and the trust bar
+ * `[VERTRAUENSELEMENTE]` (the code's, never rewritten) are left as they are.
+ */
 export function needsRephrase(block: ContentTextBlock): boolean {
+  if (isTrustElementsBlock(block)) return false;
   return blockPlainText(block).length >= MIN_TEXT_CHARS;
 }
 

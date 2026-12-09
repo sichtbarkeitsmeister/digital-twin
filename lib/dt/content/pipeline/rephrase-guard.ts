@@ -14,7 +14,7 @@ import { CONTENT_STEP_ANALYSE } from "@/lib/dt/content/pipeline/steps";
 import { htmlToPlainText, type ContentTextBlock } from "@/lib/dt/content/render";
 import type { ContentFinding } from "@/lib/dt/content/types";
 
-const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO)[^\]]*\]/giu;
+const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO|VERTRAUENSELEMENTE)[^\]]*\]/giu;
 const NUMBER_RE = /\d+(?:[.,]\d+)*/g;
 /** All capitals (2+ letters) or a capital after a small letter inside the word. */
 const BRAND_RE = /(?<![\p{L}\d])(?:\p{Lu}{2,}[\p{Lu}\d]*|\p{L}*\p{Ll}\p{Lu}\p{L}*)(?![\p{L}\d])/gu;

@@ -33,7 +33,7 @@ import { blocksToPromptText, escapeHtml, htmlToPlainText, normalizeBlocks, type 
 export const ANSWERS_USAGE_MODE = "content.answers";
 export const ANSWERS_MAX_TOKENS = 6_000;
 
-const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO)[^\]]*\]/giu;
+const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO|VERTRAUENSELEMENTE)[^\]]*\]/giu;
 
 function plain(block: Pick<ContentTextBlock, "heading" | "html">): string {
   return `${block.heading ?? ""} ${htmlToPlainText(block.html)}`.replace(/\s+/g, " ").trim();
@@ -234,7 +234,7 @@ export const ANSWERS_TOOL: Anthropic.Tool = {
 export const ANSWERS_RULES = `Du arbeitest Antworten des Kunden in einen fertigen Webseitentext ein. Sprache: Deutsch.
 - Ändere nur die Sätze, in denen der genannte Platzhalter oder die genannte Aussage steht. Jeder andere Satz bleibt wörtlich.
 - Setze die Antwort so ein, wie der Kunde sie gegeben hat; formuliere den Satz nur so weit um, dass er grammatisch stimmt. Keine weiteren Fakten, Zahlen, Namen oder Versprechen.
-- Überschriften, Ebenen, ids und alle anderen Platzhalter und Marker ([LINK: …], [DATUM], [BITTE PRÜFEN: …] anderer Stellen) bleiben unverändert.
+- Überschriften, Ebenen, ids und alle anderen Platzhalter und Marker ([LINK: …], [DATUM], [VERTRAUENSELEMENTE], [BITTE PRÜFEN: …] anderer Stellen) bleiben unverändert.
 - Anrede, Tonalität und verbotene Wörter aus den Vorgaben gelten weiter.`;
 
 export function answersPassPrompt(

@@ -53,6 +53,12 @@ import {
 import { REPHRASE_SYSTEM, rephraseChunkHtml } from "@/lib/dt/content/pipeline/rephrase";
 import { roleGuardApplies } from "@/lib/dt/content/pipeline/role-guard";
 import {
+  TRUST_ELEMENTS_BLOCK_ID,
+  TRUST_ELEMENTS_MARKER,
+  keepTrustElementsBlock,
+  placeTrustElementsBlock,
+} from "@/lib/dt/content/trust-elements";
+import {
   CONTENT_STEP_AKTUALITAET,
   CONTENT_STEP_ANALYSE,
   CONTENT_STEP_ENDABNAHME,
@@ -912,6 +918,13 @@ export function blockRoleRules(context: Pick<ContentPipelineContext, "page">, op
 }
 
 /**
+ * Vertrauenselemente (trust-elements.ts): the bar `[VERTRAUENSELEMENTE]` right after the hero is
+ * the code's; every text step gets this rule. It goes before the Textvorlage on purpose: a
+ * „Vertrauensblock“ or „Warum die Firma“ there is the bar, not a section of its own.
+ */
+export const TRUST_ELEMENTS_RULE = `Vertrauenselemente (feste Regel, geht der Textvorlage vor): Vertrauenselemente wie Festpreis, Jahre am Markt, Bewertungen, Zertifikate, Garantien und „Warum wir“ bekommen keinen eigenen Abschnitt und keine eigene Überschrift. Sie stehen in der Leiste ${TRUST_ELEMENTS_MARKER} direkt nach dem Hero, die der Code setzt; ein Vertrauensblock oder ein Abschnitt „Warum …“, den die Textvorlage verlangt, ist diese Leiste. Im Fließtext darfst du sie höchstens einmal kurz erwähnen. Der Abschnitt „${TRUST_ELEMENTS_BLOCK_ID}“ (ohne Überschrift, nur ${TRUST_ELEMENTS_MARKER}) bleibt genau so, wie er ist; schreibe den Marker nirgends sonst hin. Der Code prüft das.`;
+
+/**
  * „Kontaktdaten (bestätigt)“: only the filled fields. Confirmed facts like the Anbieterfakten;
  * the Google-Profil link is a contact option for a call to action, a rating only when the facts
  * name one.
@@ -1451,6 +1464,7 @@ function seo(context: ContentPipelineContext): ContentStepSpec {
       `Seitentyp-Vorlage (gilt bei Widerspruch vor den allgemeinen Regeln):\n${pageTypeRules(context)}`,
       QUESTION_RULES,
       ...blockRoleRules(context, { required: true }),
+      TRUST_ELEMENTS_RULE,
       ...keptPassagesRules(context, KEPT_PASSAGES_SEO_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1608,6 +1622,7 @@ function geo(context: ContentPipelineContext): ContentStepSpec {
     system: geoSystemPrompt(context.settings, stepInstruction(context, "geo"), [
       QUESTION_RULES,
       ...blockRoleRules(context),
+      TRUST_ELEMENTS_RULE,
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1639,6 +1654,7 @@ function hormozi(context: ContentPipelineContext): ContentStepSpec {
     system: stepSystem(stepInstruction(context, "hormozi"), context.settings, [
       QUESTION_RULES,
       ...blockRoleRules(context),
+      TRUST_ELEMENTS_RULE,
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1690,6 +1706,7 @@ function vermenschlichung(context: ContentPipelineContext): ContentStepSpec {
     system: stepSystem(stepInstruction(context, "vermenschlichung"), context.settings, [
       QUESTION_RULES,
       ...blockRoleRules(context),
+      TRUST_ELEMENTS_RULE,
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1748,6 +1765,7 @@ function lektorat(context: ContentPipelineContext): ContentStepSpec {
     system: stepSystem(stepInstruction(context, "lektorat"), context.settings, [
       QUESTION_RULES,
       ...blockRoleRules(context),
+      TRUST_ELEMENTS_RULE,
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1820,7 +1838,7 @@ function endabnahme(context: ContentPipelineContext): ContentStepSpec {
 ${QUESTION_RULES}
 
 Schritt ${CONTENT_STEP_ENDABNAHME} Endabnahme: Du bist die letzte Kontrolle vor der Freigabe durch einen Menschen. Du änderst nichts mehr.
-unresolved: alles, was die Freigabe noch verhindern könnte – unbelegte Zahl, rechtliches Risiko, fehlender Kontaktweg, verbotenes Wort, Anredebruch, ein stehengebliebener Platzhalter [BITTE PRÜFEN: …] oder [QUELLE BITTE ERGÄNZEN], eine fehlende Verlinkung auf das Hauptsilo bei einer Unterseite, ein offener Punkt der Aktualitätsprüfung. Leer, wenn der Text freigegeben werden kann. Gewollt und kein Befund: [LINK: …]-Marker (setzt das Web-Team), der Marker [DATUM] (das Datum setzt das Web-Team beim Veröffentlichen), z. B. „Zuletzt aktualisiert: [DATUM]“ oder „Stand: [DATUM]“, und Platzhalter aus „Offen – der Kunde prüft noch“ (die meldet das System selbst).
+unresolved: alles, was die Freigabe noch verhindern könnte – unbelegte Zahl, rechtliches Risiko, fehlender Kontaktweg, verbotenes Wort, Anredebruch, ein stehengebliebener Platzhalter [BITTE PRÜFEN: …] oder [QUELLE BITTE ERGÄNZEN], eine fehlende Verlinkung auf das Hauptsilo bei einer Unterseite, ein offener Punkt der Aktualitätsprüfung. Leer, wenn der Text freigegeben werden kann. Gewollt und kein Befund: [LINK: …]-Marker (setzt das Web-Team), der Marker [VERTRAUENSELEMENTE] (die Leiste setzt der Code bzw. das Web-Team), der Marker [DATUM] (das Datum setzt das Web-Team beim Veröffentlichen), z. B. „Zuletzt aktualisiert: [DATUM]“ oder „Stand: [DATUM]“, und Platzhalter aus „Offen – der Kunde prüft noch“ (die meldet das System selbst).
 summary: 2–3 Sätze für die Redaktion: Was die Seite leistet, worauf beim Freigeben zu achten ist.${endabnahmeClientRules(context) ? `\n${endabnahmeClientRules(context)}` : ""}`,
     user: join([
       pageBlock(context),
@@ -1919,6 +1937,17 @@ export function withSettledRoles<T>(output: T, previous: readonly ContentTextBlo
   return { ...(output as object), blocks: settleBlockRoles((blocks as ContentTextBlock[]).map(hero), previous) } as T;
 }
 
+/** A text step's output with the bar placed by `place`; any other output stays as it is. */
+export function withTrustElements<T>(
+  output: T,
+  previous: readonly ContentTextBlock[],
+  place: (blocks: readonly ContentTextBlock[], previous: readonly ContentTextBlock[]) => ContentTextBlock[],
+): T {
+  const blocks = (output as { blocks?: unknown } | null)?.blocks;
+  if (!Array.isArray(blocks)) return output;
+  return { ...(output as object), blocks: place(blocks as ContentTextBlock[], previous) } as T;
+}
+
 export function contentStepSpec(step: number, context: ContentPipelineContext): ContentStepSpec {
   if (step === CONTENT_STEP_WATERMARK) {
     throw new Error(`Schritt ${step} läuft in Abschnittsgruppen auf Grok (rephraseChunkPrompt), nicht als Tool-Aufruf.`);
@@ -1931,5 +1960,7 @@ export function contentStepSpec(step: number, context: ContentPipelineContext): 
   const spec = build(context);
   if (!ROLE_TEXT_STEPS.has(step)) return spec;
   const normalize = spec.normalize;
-  return { ...spec, normalize: (json, ctx) => withSettledRoles(normalize(json, ctx), ctx.blocks) };
+  // The bar `[VERTRAUENSELEMENTE]`: SEO puts it right after the hero, every later step gets it back there.
+  const trust = step === CONTENT_STEP_SEO ? placeTrustElementsBlock : (blocks: readonly ContentTextBlock[], previous: readonly ContentTextBlock[]) => keepTrustElementsBlock(blocks, previous);
+  return { ...spec, normalize: (json, ctx) => withSettledRoles(withTrustElements(normalize(json, ctx), ctx.blocks, trust), ctx.blocks) };
 }

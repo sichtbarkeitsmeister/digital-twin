@@ -409,7 +409,7 @@ async function seoTests() {
     assert.equal(row.status, "skipped");
     const page = db.page();
     const blocks = parseBlocksFromHtml(String(page.html));
-    assert.deepEqual(blocks.map((b) => [b.heading, b.level]), [["Implantate in Krefeld", 1], [CONTENT_HERO_PLACEHOLDER, 2], ["Ablauf", 2]], "H1, the empty hero, the live sections");
+    assert.deepEqual(blocks.map((b) => [b.heading, b.level]), [["Implantate in Krefeld", 1], [CONTENT_HERO_PLACEHOLDER, 2], [null, 2], ["Ablauf", 2]], "H1, the empty hero, the trust bar, the live sections");
     assert.doesNotMatch(String(page.html), /Logo|Impressum/);
     assert.match(String(page.markdown), /# Implantate in Krefeld/);
     assert.equal(page.title, "Implantate | Praxis Dr. Berg");
@@ -422,11 +422,11 @@ async function seoTests() {
     assert.equal(contentStepStatusLabel(seo.status, { liveText: seo.live_text }), "Übersprungen – Live-Text übernommen");
   }
   {
-    // Hormozi off too: nobody would fill a hero, so none is added.
+    // Hormozi off too: nobody would fill a hero, so none is added (the trust bar follows the H1).
     const both = pageRow({ step: 1, skip_steps: ["seo", "hormozi"] });
     const db = new FakeContentDb({ dt_content_pages: [both], dt_site_pages: [SITE_ROW] });
     await skipContentStep(db.service, both, steps, CONTENT_STEP_SEO, { fetchImpl: liveFetch as never });
-    assert.deepEqual(parseBlocksFromHtml(String(db.page().html)).map((b) => b.heading), ["Implantate in Krefeld", "Ablauf"]);
+    assert.deepEqual(parseBlocksFromHtml(String(db.page().html)).map((b) => b.heading), ["Implantate in Krefeld", null, "Ablauf"]);
   }
   {
     // Live page down: the stored crawl text.

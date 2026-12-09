@@ -82,6 +82,8 @@ const out = seo.normalize(answer, context()) as { blocks: ContentTextBlock[] };
     [
       ["hero", 1, "Luxusuhren Ankauf Düsseldorf", ""],
       ["zusammenfassung", 2, "Ihre Uhr, nachvollziehbar bewertet und sicher übergeben", "<p>Sie besitzen eine Rolex …</p>"],
+      // The trust bar the code puts right after the hero (test-content-trust-elements).
+      ["vertrauenselemente", 2, null, "<p>[VERTRAUENSELEMENTE]</p>"],
       ["trust", 2, null, "<ul><li>Seit 2009 in Düsseldorf</li></ul>"],
       ["ergebnis", 2, "Am Ende wissen Sie, warum der Preis stimmt", "<p>Text.</p>"],
     ],

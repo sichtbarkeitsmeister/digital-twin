@@ -243,7 +243,7 @@ function normaliseTests() {
     { blocks: [{ id: "sorgen", heading: "Sorgen", level: 2, html: "<p>Ein Klavier wiegt 250 Kilo.</p>", role: "pain_points" }], title: "T", meta_description: "M" },
     context(),
   ) as { blocks: ContentTextBlock[] };
-  assert.deepEqual(seoOut.blocks.map((b) => [b.id, b.role]), [["sorgen", "pain_points"], ["hero", "hero"]], "the hero placeholder SEO puts in (older recipe) is hero");
+  assert.deepEqual(seoOut.blocks.map((b) => [b.id, b.role]), [["sorgen", "pain_points"], ["hero", "hero"], ["vertrauenselemente", "vertrauenselemente"]], "the hero placeholder SEO puts in (older recipe) is hero; the trust bar follows it");
   console.log("normalising and step schemas: ok");
 }
 
@@ -346,7 +346,7 @@ async function rerunTests() {
 
   const good = await run(stub(toJson(FULL)));
   assert.deepEqual(good.missing, [], "the rerun brought both");
-  assert.deepEqual((good.output as { blocks: ContentTextBlock[] }).blocks.map((b) => b.role), ["hero", "pain_points", "wunschergebnis", "ablauf"]);
+  assert.deepEqual((good.output as { blocks: ContentTextBlock[] }).blocks.map((b) => b.role), ["hero", "vertrauenselemente", "pain_points", "wunschergebnis", "ablauf"]);
   assert.ok(users[0]!.startsWith(spec.user) && users[0]!.includes("## Zweiter Versuch: Pain Points und Wunschergebnis fehlen"), "the note follows the step's prompt");
   assert.ok(users[0]!.includes(HORMOZI.hauptschmerz) && users[0]!.includes(HORMOZI.traumziel), "with what the Analyse found");
 

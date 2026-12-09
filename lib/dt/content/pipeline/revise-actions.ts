@@ -39,6 +39,7 @@ import { CONTENT_STEP_WATERMARK } from "@/lib/dt/content/pipeline/steps";
 import { estimateCostEur, roundEur } from "@/lib/dt/content/pricing";
 import { ContentTextLimitError, htmlToMarkdown, normalizeBlocks, parseBlocksFromHtml, renderBlocksHtml, type ContentTextBlock } from "@/lib/dt/content/render";
 import { contentDbErrorMessage, num, type ContentPageRow, type ContentStepRow } from "@/lib/dt/content/store";
+import { TRUST_ELEMENTS_NOT_REVISABLE, isTrustElementsBlock } from "@/lib/dt/content/trust-elements";
 import type { ContentFinding } from "@/lib/dt/content/types";
 import { recordLlmUsageEvent, usageEventTokens } from "@/lib/dt/record-llm-usage";
 
@@ -110,6 +111,7 @@ export async function previewRevision(
   if (blocker) return { ok: false, status: 409, message: blocker };
   const before = parseBlocksFromHtml(page.html).find((b) => b.id === input.block_id);
   if (!before) return { ok: false, status: 404, message: "Diesen Abschnitt gibt es im Text nicht (mehr)." };
+  if (isTrustElementsBlock(before)) return { ok: false, status: 422, message: TRUST_ELEMENTS_NOT_REVISABLE };
   const request = requestOf(page, input);
   if ("ok" in request) return request;
 
@@ -200,6 +202,7 @@ export async function applyRevision(
   const index = blocks.findIndex((b) => b.id === input.block_id);
   if (index < 0) return { ok: false, status: 404, message: "Diesen Abschnitt gibt es im Text nicht (mehr)." };
   const current = blocks[index]!;
+  if (isTrustElementsBlock(current)) return { ok: false, status: 422, message: TRUST_ELEMENTS_NOT_REVISABLE };
   if ((current.heading ?? "") !== (input.before.heading ?? "") || current.html.trim() !== input.before.html.trim()) {
     return { ok: false, status: 409, message: "Der Abschnitt wurde inzwischen geändert. Bitte den Vorschlag neu erstellen." };
   }
