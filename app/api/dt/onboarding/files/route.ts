@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { reportClientTask } from "@/lib/dt/client-portal/tasks-store";
 import { requireAuthUser } from "@/lib/dt/db";
 import { requireOnboardingAccess } from "@/lib/dt/onboarding/access";
 import {
@@ -27,6 +28,8 @@ const completeSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.string().max(120).optional(),
   sizeBytes: z.number().int().positive().max(DT_ONBOARDING_MAX_FILE_BYTES),
+  /** Kundenbereich task ("?task=" on the page): an upload reports an upload task as done. */
+  taskId: z.string().uuid().optional(),
 });
 
 export async function GET(req: Request) {
@@ -114,7 +117,18 @@ export async function POST(req: Request) {
     if (!saved.ok) {
       return NextResponse.json({ ok: false, message: saved.message }, { status: 400 });
     }
-    return NextResponse.json({ ok: true, file: saved.file });
+    // Same as "Als erledigt melden" in the Kundenbereich (RPC and e-mail); never fails the upload.
+    const report = parsed.data.taskId
+      ? await reportClientTask(auth.supabase, {
+          userId: auth.userId,
+          organisationId: parsed.data.organisationId,
+          taskId: parsed.data.taskId,
+          via: "upload",
+          requireKind: "upload",
+        }).catch(() => null)
+      : null;
+    const taskReported = report?.ok && report.changed ? { title: report.title } : null;
+    return NextResponse.json({ ok: true, file: saved.file, taskReported });
   }
 
   return NextResponse.json({ ok: false, message: "Unbekannte Aktion." }, { status: 400 });

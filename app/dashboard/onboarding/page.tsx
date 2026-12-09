@@ -6,12 +6,14 @@ import { PersistedOrganisationUrlSync } from "@/components/shared/persisted-orga
 import { loadDtFragebogenOrganisations } from "@/lib/dt/load-manage-organisations";
 import { createClient } from "@/lib/supabase/server";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default async function OnboardingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ org?: string }>;
+  searchParams: Promise<{ org?: string; task?: string }>;
 }) {
-  const { org: orgParam } = await searchParams;
+  const { org: orgParam, task: taskParam } = await searchParams;
   const supabase = await createClient();
   const {
     data: { user },
@@ -35,6 +37,7 @@ export default async function OnboardingPage({
       <OnboardingForm
         organisationId={organisationId}
         organisations={organisations}
+        taskId={typeof taskParam === "string" && UUID.test(taskParam) ? taskParam : null}
       />
     </>
   );
