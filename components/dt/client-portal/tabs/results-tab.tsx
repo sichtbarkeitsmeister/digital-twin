@@ -1,4 +1,5 @@
 import { cn } from "@/components/dt/cn";
+import { ResultsAdminHint } from "@/components/dt/client-portal/results/admin-hint";
 import { ResultTiles } from "@/components/dt/client-portal/results/result-tiles";
 import { VisitorsChart } from "@/components/dt/client-portal/results/visitors-chart";
 import { SourceBadge } from "@/components/dt/client-portal/source-badge";
@@ -9,8 +10,10 @@ import {
   RESULTS_LATER_SOURCES_TEXT,
   RESULTS_LOCKED_TEXT,
   RESULTS_SOURCE_TEXT,
+  resultsAdminHint,
   resultsComparisonText,
   resultsPeriodText,
+  showStartValues,
 } from "@/lib/dt/client-portal/results";
 import type { ClientPortalBlockProps } from "@/lib/dt/client-portal/view-context";
 
@@ -35,6 +38,7 @@ export async function ResultsTab({ ctx }: ClientPortalBlockProps) {
 
   const results = await loadClientPortalResults(ctx.organisationId, ctx.portal.goLiveDate);
   if (!results) return null;
+  const adminHint = ctx.isPlatformAdmin ? resultsAdminHint(results) : null;
 
   return (
     <section aria-labelledby={TITLE_ID} className="grid grid-cols-1 gap-4">
@@ -52,7 +56,12 @@ export async function ResultsTab({ ctx }: ClientPortalBlockProps) {
         <>
           <div className="grid gap-2">
             <p className={cn("text-xs", cpMuted)}>{resultsPeriodText(results)}</p>
-            <ResultTiles metrics={results.metrics} size="large" />
+            {adminHint ? <ResultsAdminHint>{adminHint}</ResultsAdminHint> : null}
+            <ResultTiles
+              metrics={results.metrics}
+              size="large"
+              showStart={showStartValues(results, ctx.isPlatformAdmin)}
+            />
             <SourceBadge ctx={ctx}>{RESULTS_SOURCE_TEXT}</SourceBadge>
           </div>
 

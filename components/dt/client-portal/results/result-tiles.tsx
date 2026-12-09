@@ -10,9 +10,19 @@ const DELTA_TONE: Record<ResultDelta["tone"], string> = {
 
 /**
  * The four key numbers: label, today's value, "zum Start: X · Δ".
- * `compact` on the Übersicht, `large` on the Ergebnisse tab.
+ * `compact` on the Übersicht, `large` on the Ergebnisse tab. `showStart` false hides the start
+ * line (clients without a saved start value, see `showStartValues`). A value from an older
+ * month than the overall "Stand" says so ("Stand Oktober 2026").
  */
-export function ResultTiles({ metrics, size }: { metrics: ResultMetric[]; size: "compact" | "large" }) {
+export function ResultTiles({
+  metrics,
+  size,
+  showStart,
+}: {
+  metrics: ResultMetric[];
+  size: "compact" | "large";
+  showStart: boolean;
+}) {
   const large = size === "large";
   return (
     <ul className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
@@ -37,17 +47,22 @@ export function ResultTiles({ metrics, size }: { metrics: ResultMetric[]; size: 
           >
             {metric.currentText}
           </span>
-          <span className={cn("text-sbkm-ink-600", large ? "text-sm" : "text-xs")}>
-            zum Start: {metric.startText}
-            {metric.delta ? (
-              <>
-                {" · "}
-                <span className={cn("whitespace-nowrap font-semibold", DELTA_TONE[metric.delta.tone])}>
-                  {metric.delta.text}
-                </span>
-              </>
-            ) : null}
-          </span>
+          {metric.monthNote ? (
+            <span className={cn("text-sbkm-ink-600", large ? "text-xs" : "text-[11px]")}>{metric.monthNote}</span>
+          ) : null}
+          {showStart ? (
+            <span className={cn("text-sbkm-ink-600", large ? "text-sm" : "text-xs")}>
+              zum Start: {metric.startText}
+              {metric.delta ? (
+                <>
+                  {" · "}
+                  <span className={cn("whitespace-nowrap font-semibold", DELTA_TONE[metric.delta.tone])}>
+                    {metric.delta.text}
+                  </span>
+                </>
+              ) : null}
+            </span>
+          ) : null}
         </li>
       ))}
     </ul>

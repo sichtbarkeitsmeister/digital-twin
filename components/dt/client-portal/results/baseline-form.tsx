@@ -139,10 +139,13 @@ export function BaselineForm({
           <Download className="size-4" aria-hidden />
           Aus Monatsdaten übernehmen
         </button>
+        <p className={cn(hintClass, "min-h-11 max-w-xs content-center")}>
+          „Seiten bei Google erfasst“ ist immer die heutige Zahl, nicht die des gewählten Monats.
+        </p>
       </div>
       <p className={hintClass} aria-live="polite">
         {monthStats
-          ? `Übernimmt Besucher und Suchbegriffe aus ${formatGermanMonthYear(month)} und die heute bei Google erfassten Seiten.`
+          ? `Übernimmt Besucher und Suchbegriffe aus ${formatGermanMonthYear(month)}. Werte ohne Daten in diesem Monat bleiben leer.`
           : months.length === 0
             ? "Für diese Organisation gibt es noch keine Monatsdaten. Die Werte lassen sich von Hand eintragen."
             : `Für ${month ? formatGermanMonthYear(month) : "diesen Monat"} gibt es keine Monatsdaten. Bitte die Werte von Hand eintragen.`}
@@ -156,9 +159,11 @@ export function BaselineForm({
               ? indexedPages === null
                 ? "Noch keine URL-Prüfung gespeichert"
                 : `Heute: ${formatCount(indexedPages)}`
-              : fromStats === null
+              : !monthStats
                 ? "Keine Monatsdaten"
-                : `Monatsdaten: ${formatCount(fromStats)}`;
+                : fromStats === null
+                  ? "Keine Daten in diesem Monat"
+                  : `Monatsdaten: ${formatCount(fromStats)}`;
           return (
             <div key={key} className="grid content-start gap-1">
               <label htmlFor={`${idPrefix}-${key}`} className={labelClass}>

@@ -4,14 +4,16 @@
  * scripts/test-client-portal-results.ts. The loader is ./load-results.ts.
  *
  * Data (only these):
- * - dt_seo_monthly_stats: total_clicks, rankings_top10, rankings_top3 of the latest month.
- *   Never visibility_index, impressions or ai_clicks.
+ * - dt_seo_monthly_stats: total_clicks, rankings_top10, rankings_top3 of the latest complete
+ *   month that has data for each number. Never visibility_index or ai_clicks. impressions is
+ *   read on the server only, to tell "no data" from a real 0, and never leaves the loader.
+ * - Missing data is never a real 0: the ingest route stores 0 for every field n8n leaves out.
  * - dt_seo_url_index_status: URLs whose latest URL inspection says indexed.
  * - dt_client_portal.baseline_month / baseline: the start values, saved once in the admin panel.
  */
 import { z } from "zod";
 
-import { addMonthsIso, formatGermanMonthYear, isIsoDate } from "@/lib/dt/client-portal/phases";
+import { addMonthsIso, formatGermanMonthYear, isIsoDate, todayInGermany } from "@/lib/dt/client-portal/phases";
 import { derivePageIndexStatus } from "@/lib/dt/seo/gsc-pages";
 
 export const CLIENT_PORTAL_BASELINE_MIGRATION_FILE =
@@ -112,28 +114,57 @@ export function formatGermanMonthShort(month: string): string {
 // Rows from the database
 // ---------------------------------------------------------------------------
 
-/** One dt_seo_monthly_stats row, only the columns the Kundenbereich may show. */
+/**
+ * One dt_seo_monthly_stats row, only the values the Kundenbereich may show (no impressions).
+ * Null = no data for that value in this month.
+ */
 export type ResultStatsMonth = {
   /** "YYYY-MM-01" */
   month: string;
-  visitors: number;
-  keywordsPage1: number;
-  keywordsTop3: number;
+  visitors: number | null;
+  keywordsPage1: number | null;
+  keywordsTop3: number | null;
 };
 
-/** The select for dt_seo_monthly_stats: no visibility_index, impressions or ai_clicks. */
-export const RESULTS_STATS_SELECT = "period_month,total_clicks,rankings_top10,rankings_top3";
+/**
+ * The select for dt_seo_monthly_stats: no visibility_index or ai_clicks. impressions only tells
+ * "no data" from 0 in `statsMonthFromRow` and is dropped there.
+ */
+export const RESULTS_STATS_SELECT = "period_month,total_clicks,impressions,rankings_top10,rankings_top3";
 
+function rowCount(value: unknown): number | null {
+  return toCount(typeof value === "string" && value.trim() !== "" ? Number(value) : value);
+}
+
+/**
+ * Visitors: 0 clicks with 0 impressions means the Search Console pull delivered nothing (the
+ * ingest route stores 0 for missing fields), so no data. Rankings stay as stored here; a 0 is
+ * judged against the start value in `buildClientPortalResults`.
+ */
 export function statsMonthFromRow(row: Record<string, unknown>): ResultStatsMonth | null {
   const month = monthStart(row.period_month);
   if (!month) return null;
-  const count = (value: unknown) => toCount(typeof value === "string" ? Number(value) : value) ?? 0;
+  const clicks = rowCount(row.total_clicks);
+  const impressions = rowCount(row.impressions) ?? 0;
   return {
     month,
-    visitors: count(row.total_clicks),
-    keywordsPage1: count(row.rankings_top10),
-    keywordsTop3: count(row.rankings_top3),
+    visitors: clicks === null || (clicks === 0 && impressions === 0) ? null : clicks,
+    keywordsPage1: rowCount(row.rankings_top10),
+    keywordsTop3: rowCount(row.rankings_top3),
   };
+}
+
+/**
+ * Only complete months: drops the current month (Europe/Berlin) and later, so a manual run on
+ * 9 December writing 2026-12 never becomes "Stand Dezember 2026".
+ */
+export function completeStatsMonths<T extends { month: string }>(
+  months: readonly T[],
+  today: string = todayInGermany(),
+): T[] {
+  const thisMonth = monthStart(today);
+  if (!thisMonth) return [...months];
+  return months.filter((item) => item.month < thisMonth);
 }
 
 /** Oldest first, one entry per month (the later row wins on duplicates). */
@@ -229,6 +260,10 @@ export type ResultMetric = {
   currentText: string;
   startText: string;
   delta: ResultDelta | null;
+  /** Month the current value is from; null for "Seiten bei Google" (today's count) or no data. */
+  month: string | null;
+  /** "Stand Oktober 2026" when this value is older than the overall "Stand", else null. */
+  monthNote: string | null;
 };
 
 export type ResultSeriesPoint = {
@@ -242,15 +277,19 @@ export type ResultSeriesPoint = {
   showYear: boolean;
   /** "Januar 2027" */
   monthLong: string;
+  /** Null = no data for this month. */
   value: number | null;
   /** In or after the month of go-live (indigo); earlier months are grey. */
   afterGoLive: boolean;
 };
 
 export type ClientPortalResults = {
-  /** False while dt_seo_monthly_stats has no row for this organisation: empty state. */
+  /** False while no complete month has data for any number: empty state. */
   hasStats: boolean;
+  /** A start month or at least one start value is saved. */
+  hasBaseline: boolean;
   baselineMonth: string | null;
+  /** The overall "Stand": the latest month that has data for any number. */
   latestMonth: string | null;
   goLiveDate: string | null;
   metrics: ResultMetric[];
@@ -261,7 +300,39 @@ export type ClientPortalResults = {
 /** Keep the chart readable: at most the last 60 months. */
 export const MAX_SERIES_MONTHS = 60;
 
+type StatsMetricKey = Exclude<ResultMetricKey, "indexed_pages">;
+
+const STATS_VALUE: Record<StatsMetricKey, (month: ResultStatsMonth) => number | null> = {
+  visitors: (month) => month.visitors,
+  keywords_page1: (month) => month.keywordsPage1,
+  keywords_top3: (month) => month.keywordsTop3,
+};
+
+/**
+ * Does this value count as data? Null never does. Rankings of 0 while the start value is above
+ * 0 do not either: that is a failed pull (or no Sistrix), not a real drop to 0.
+ */
+export function hasMetricData(key: StatsMetricKey, value: number | null, start: number | null): boolean {
+  if (value === null) return false;
+  if (key !== "visitors" && value === 0 && start !== null && start > 0) return false;
+  return true;
+}
+
+/** The latest month (oldest-first list) that has data for this number. */
+function latestMetricValue(
+  months: readonly ResultStatsMonth[],
+  key: StatsMetricKey,
+  start: number | null,
+): { month: string; value: number } | null {
+  for (let i = months.length - 1; i >= 0; i -= 1) {
+    const value = STATS_VALUE[key](months[i]!);
+    if (value !== null && hasMetricData(key, value, start)) return { month: months[i]!.month, value };
+  }
+  return null;
+}
+
 export function buildClientPortalResults(input: {
+  /** Complete months only, see `completeStatsMonths`. */
   months: readonly ResultStatsMonth[];
   baselineMonth: string | null;
   baseline: ClientPortalBaseline;
@@ -270,54 +341,66 @@ export function buildClientPortalResults(input: {
   goLiveDate: string | null;
 }): ClientPortalResults {
   const months = sortStatsMonths(input.months);
-  const latest = months.at(-1) ?? null;
   const baselineMonth = monthStart(input.baselineMonth);
   const goLiveDate = input.goLiveDate && isIsoDate(input.goLiveDate) ? input.goLiveDate : null;
 
-  const current: ClientPortalBaseline = {
-    visitors: latest?.visitors ?? null,
-    keywords_page1: latest?.keywordsPage1 ?? null,
-    keywords_top3: latest?.keywordsTop3 ?? null,
-    indexed_pages: input.indexedPages === null ? null : toCount(input.indexedPages),
+  const sources: Record<StatsMetricKey, { month: string; value: number } | null> = {
+    visitors: latestMetricValue(months, "visitors", input.baseline.visitors),
+    keywords_page1: latestMetricValue(months, "keywords_page1", input.baseline.keywords_page1),
+    keywords_top3: latestMetricValue(months, "keywords_top3", input.baseline.keywords_top3),
   };
+  const latestMonth =
+    Object.values(sources).reduce<string | null>(
+      (latest, source) => (source && (!latest || source.month > latest) ? source.month : latest),
+      null,
+    ) ?? null;
 
   const metrics = RESULT_METRIC_KEYS.map((key): ResultMetric => {
     const start = input.baseline[key];
+    const source = key === "indexed_pages" ? null : sources[key];
+    const current =
+      key === "indexed_pages" ? (input.indexedPages === null ? null : toCount(input.indexedPages)) : (source?.value ?? null);
+    const month = source?.month ?? null;
     return {
       key,
       label: RESULT_METRICS[key].label,
-      current: current[key],
+      current,
       start,
-      currentText: formatCount(current[key]),
+      currentText: formatCount(current),
       startText: formatCount(start),
-      delta: formatResultDelta(RESULT_METRICS[key].delta, start, current[key]),
+      delta: formatResultDelta(RESULT_METRICS[key].delta, start, current),
+      month,
+      monthNote: month && latestMonth && month !== latestMonth ? `Stand ${formatGermanMonthYear(month)}` : null,
     };
   });
 
   return {
-    hasStats: latest !== null,
+    hasStats: latestMonth !== null,
+    hasBaseline: baselineMonth !== null || RESULT_METRIC_KEYS.some((key) => input.baseline[key] !== null),
     baselineMonth,
-    latestMonth: latest?.month ?? null,
+    latestMonth,
     goLiveDate,
     metrics,
-    series: latest ? buildVisitorsSeries(months, baselineMonth, input.baseline.visitors, goLiveDate) : [],
+    series: latestMonth
+      ? buildVisitorsSeries(months, latestMonth, baselineMonth, input.baseline.visitors, goLiveDate)
+      : [],
   };
 }
 
 /**
- * From the start month (else the first month with data) to the latest month. Months without a
- * row stay empty; the start month without a row shows the saved start value instead.
+ * From the start month (else the first month with visitor data) to the overall "Stand". Months
+ * without data stay empty; the start month without data shows the saved start value instead.
  */
 function buildVisitorsSeries(
   months: readonly ResultStatsMonth[],
+  latestMonth: string,
   baselineMonth: string | null,
   baselineVisitors: number | null,
   goLiveDate: string | null,
 ): ResultSeriesPoint[] {
-  const first = months[0]!.month;
-  const last = months.at(-1)!.month;
-  const from = baselineMonth && baselineMonth <= last ? baselineMonth : first;
-  const range = monthRange(from, last).slice(-MAX_SERIES_MONTHS);
+  const first = months.find((item) => item.visitors !== null)?.month ?? months[0]!.month;
+  const from = baselineMonth && baselineMonth <= latestMonth ? baselineMonth : first;
+  const range = monthRange(from, latestMonth).slice(-MAX_SERIES_MONTHS);
   const byMonth = new Map(months.map((item) => [item.month, item.visitors]));
   const goLiveMonth = goLiveDate ? monthStart(goLiveDate) : null;
 
@@ -336,12 +419,29 @@ function buildVisitorsSeries(
   });
 }
 
-/** "Ausgangswert März 2026 · Stand Mai 2027" */
+/**
+ * "Ausgangswert März 2026 · Stand Mai 2027", or only "Stand Mai 2027" without a start month.
+ * Safe for clients: internal notes go to `resultsAdminHint`.
+ */
 export function resultsPeriodText(results: Pick<ClientPortalResults, "baselineMonth" | "latestMonth">): string {
-  const start = results.baselineMonth
-    ? `Ausgangswert ${formatGermanMonthYear(results.baselineMonth)}`
-    : "Ausgangswert noch nicht hinterlegt";
-  return results.latestMonth ? `${start} · Stand ${formatGermanMonthYear(results.latestMonth)}` : start;
+  return [
+    results.baselineMonth ? `Ausgangswert ${formatGermanMonthYear(results.baselineMonth)}` : null,
+    results.latestMonth ? `Stand ${formatGermanMonthYear(results.latestMonth)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Admins only: what the client does not see while no start value is saved. */
+export function resultsAdminHint(results: Pick<ClientPortalResults, "hasBaseline">): string | null {
+  return results.hasBaseline
+    ? null
+    : "Ausgangswert noch nicht hinterlegt. Der Kunde sieht nur die heutigen Zahlen, ohne „zum Start“ und ohne Veränderung. Bitte im Admin-Abschnitt „Ausgangswert“ speichern.";
+}
+
+/** "zum Start: X · Δ" in the tiles: for clients only with a saved start value, admins always. */
+export function showStartValues(results: Pick<ClientPortalResults, "hasBaseline">, isPlatformAdmin: boolean): boolean {
+  return results.hasBaseline || isPlatformAdmin;
 }
 
 /** Intro sentence on the Ergebnisse tab. */

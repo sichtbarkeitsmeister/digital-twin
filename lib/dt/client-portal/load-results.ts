@@ -21,6 +21,7 @@ import {
   INDEXED_CANDIDATE_FILTER,
   RESULTS_STATS_SELECT,
   buildClientPortalResults,
+  completeStatsMonths,
   countIndexedUrls,
   emptyBaseline,
   isMissingBaselineColumns,
@@ -51,7 +52,7 @@ export type ClientPortalResultsData =
       baseline: ClientPortalBaseline;
       /** dt_client_portal has no baseline columns yet (migration not run). */
       baselineColumnsMissing: boolean;
-      /** Oldest first. */
+      /** Complete months only (before the current month in Germany), oldest first. */
       months: ResultStatsMonth[];
       /** Null when no URL inspection exists for this organisation yet. */
       indexedPages: number | null;
@@ -81,10 +82,12 @@ async function loadStatsMonths(service: SupabaseClient, organisationId: string) 
     .order("period_month", { ascending: false })
     .limit(MAX_STATS_MONTHS);
   if (error) return { months: [] as ResultStatsMonth[], error: `dt_seo_monthly_stats: ${error.message}` };
+  // statsMonthFromRow drops impressions: it only decides "no data" and never leaves this file.
   const months = ((data ?? []) as Record<string, unknown>[])
     .map(statsMonthFromRow)
     .filter((item): item is ResultStatsMonth => item !== null);
-  return { months: sortStatsMonths(months), error: null };
+  // The current month (Europe/Berlin) is still running: never the "Stand".
+  return { months: sortStatsMonths(completeStatsMonths(months)), error: null };
 }
 
 async function loadIndexedPages(service: SupabaseClient, organisationId: string) {

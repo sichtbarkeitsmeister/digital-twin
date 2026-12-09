@@ -31,7 +31,8 @@ export function VisitorsChart({
   series: ResultSeriesPoint[];
   goLiveDate: string | null;
 }) {
-  if (series.length < 2) {
+  // Fewer than two months with data: no chart, a one-bar chart says nothing.
+  if (series.filter((point) => point.value !== null).length < 2) {
     return <p className="text-sm text-sbkm-ink-600">Den Verlauf zeigen wir hier ab dem zweiten Monat.</p>;
   }
 

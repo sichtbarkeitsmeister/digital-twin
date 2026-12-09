@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 
 import { cn } from "@/components/dt/cn";
+import { ResultsAdminHint } from "@/components/dt/client-portal/results/admin-hint";
 import { ResultTiles } from "@/components/dt/client-portal/results/result-tiles";
 import { SourceBadge } from "@/components/dt/client-portal/source-badge";
 import { cpCard, cpCardPadding, cpMuted } from "@/components/dt/client-portal/styles";
@@ -10,7 +11,9 @@ import {
   RESULTS_EMPTY_TEXT,
   RESULTS_LOCKED_TEXT,
   RESULTS_SOURCE_TEXT,
+  resultsAdminHint,
   resultsPeriodText,
+  showStartValues,
 } from "@/lib/dt/client-portal/results";
 import type { ClientPortalBlockProps } from "@/lib/dt/client-portal/view-context";
 
@@ -54,9 +57,16 @@ export async function SinceStartSlot({ ctx }: ClientPortalBlockProps) {
     );
   }
 
+  const adminHint = ctx.isPlatformAdmin ? resultsAdminHint(results) : null;
+
   return (
     <SinceStartCard aside={<p className={cn("text-xs", cpMuted)}>{resultsPeriodText(results)}</p>}>
-      <ResultTiles metrics={results.metrics} size="compact" />
+      {adminHint ? <ResultsAdminHint>{adminHint}</ResultsAdminHint> : null}
+      <ResultTiles
+        metrics={results.metrics}
+        size="compact"
+        showStart={showStartValues(results, ctx.isPlatformAdmin)}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href={ctx.hrefs.results}

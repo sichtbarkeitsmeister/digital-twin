@@ -12,23 +12,28 @@ import {
   baselineRowFromInput,
   buildClientPortalResults,
   clientPortalBaselineInputSchema,
+  completeStatsMonths,
   countIndexedUrls,
   defaultBaselineMonth,
   emptyBaseline,
   formatCount,
   formatResultDelta,
+  hasMetricData,
   isIndexedInspection,
   isMissingBaselineColumns,
   monthRange,
   monthStart,
   parseBaseline,
   parseBaselineField,
+  resultsAdminHint,
   resultsComparisonText,
   resultsPeriodText,
+  showStartValues,
   statsMonthFromRow,
   visitorsChartLabel,
   type ResultStatsMonth,
 } from "../lib/dt/client-portal/results";
+import { todayInGermany } from "../lib/dt/client-portal/phases";
 
 const MINUS = "−";
 const NBSP = " ";
@@ -62,13 +67,76 @@ assert.deepEqual(monthRange("2027-02-01", "2026-11-01"), []);
 
 // --- Rows ------------------------------------------------------------------------
 
-assert.equal(RESULTS_STATS_SELECT, "period_month,total_clicks,rankings_top10,rankings_top3");
-assert.ok(!/visibility_index|impressions|ai_clicks/.test(RESULTS_STATS_SELECT), "never load the hidden columns");
+assert.equal(RESULTS_STATS_SELECT, "period_month,total_clicks,impressions,rankings_top10,rankings_top3");
+assert.ok(!/visibility_index|ai_clicks/.test(RESULTS_STATS_SELECT), "never load the hidden columns");
 assert.deepEqual(
-  statsMonthFromRow({ period_month: "2026-03-01", total_clicks: 180, rankings_top10: 12, rankings_top3: 3, visibility_index: 1.2 }),
+  statsMonthFromRow({
+    period_month: "2026-03-01",
+    total_clicks: 180,
+    impressions: 5400,
+    rankings_top10: 12,
+    rankings_top3: 3,
+    visibility_index: 1.2,
+  }),
   { month: "2026-03-01", visitors: 180, keywordsPage1: 12, keywordsTop3: 3 },
+  "impressions only decides, it is not passed on",
 );
 assert.equal(statsMonthFromRow({ period_month: "kaputt", total_clicks: 1 }), null);
+
+// Fix 1: the ingest route stores 0 for every field n8n leaves out. 0 clicks + 0 impressions = no data.
+assert.equal(
+  statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 0, impressions: 0, rankings_top10: 0, rankings_top3: 0 })
+    ?.visitors,
+  null,
+  "failed GSC pull: no data, not 0",
+);
+assert.equal(
+  statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 0, impressions: 230, rankings_top10: 0, rankings_top3: 0 })
+    ?.visitors,
+  0,
+  "impressions but no clicks: a real 0",
+);
+assert.equal(statsMonthFromRow({ period_month: "2026-11-01", total_clicks: null, impressions: 50 })?.visitors, null);
+assert.deepEqual(
+  statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 0, impressions: 0, rankings_top10: 0, rankings_top3: null }),
+  { month: "2026-11-01", visitors: null, keywordsPage1: 0, keywordsTop3: null },
+  "rankings 0 stay 0 here; the start value decides later",
+);
+
+assert.equal(hasMetricData("keywords_page1", 0, 14), false, "0 while the start value is above 0: no data");
+assert.equal(hasMetricData("keywords_page1", 0, 0), true, "start value 0: a real 0");
+assert.equal(hasMetricData("keywords_top3", 0, null), true, "no start value: a real 0");
+assert.equal(hasMetricData("keywords_top3", 2, 14), true);
+assert.equal(hasMetricData("visitors", 0, 180), true, "visitors: no-data is decided per row (impressions)");
+assert.equal(hasMetricData("visitors", null, 180), false);
+
+// Fix 2: only complete months (Europe/Berlin). A manual run on 9 Dec writing 2026-12 is ignored.
+const withPartial = [
+  { month: "2026-10-01" },
+  { month: "2026-11-01" },
+  { month: "2026-12-01" },
+  { month: "2027-01-01" },
+];
+assert.deepEqual(
+  completeStatsMonths(withPartial, "2026-12-09").map((m) => m.month),
+  ["2026-10-01", "2026-11-01"],
+  "current month and later are dropped",
+);
+assert.deepEqual(
+  completeStatsMonths(withPartial, "2027-01-01").map((m) => m.month),
+  ["2026-10-01", "2026-11-01", "2026-12-01"],
+  "on the 1st the previous month is complete",
+);
+// 30 Nov 23:30 UTC is already 1 Dec in Berlin: November counts, December does not.
+assert.deepEqual(
+  completeStatsMonths(withPartial, todayInGermany(new Date("2026-11-30T23:30:00Z"))).map((m) => m.month),
+  ["2026-10-01", "2026-11-01"],
+);
+assert.deepEqual(
+  completeStatsMonths(withPartial, todayInGermany(new Date("2026-11-30T22:30:00Z"))).map((m) => m.month),
+  ["2026-10-01"],
+  "still 30 Nov in Berlin: November is running",
+);
 
 // --- Indexed pages: same rule as SEO › Crawl -----------------------------------
 
@@ -194,7 +262,25 @@ assert.deepEqual(
 );
 assert.equal(noBaseline.series[0]?.month, "2026-03-01");
 assert.ok(noBaseline.series.every((p) => p.afterGoLive), "no go-live date: all indigo");
-assert.equal(resultsPeriodText(noBaseline), "Ausgangswert noch nicht hinterlegt · Stand Juni 2026");
+// Fix 3: no internal wording for clients without a saved start value.
+assert.equal(noBaseline.hasBaseline, false);
+assert.equal(resultsPeriodText(noBaseline), "Stand Juni 2026", "no 'noch nicht hinterlegt' in the client text");
+assert.equal(showStartValues(noBaseline, false), false, "clients: no 'zum Start' line");
+assert.equal(showStartValues(noBaseline, true), true, "admins still see 'zum Start: –'");
+assert.match(resultsAdminHint(noBaseline) ?? "", /^Ausgangswert noch nicht hinterlegt\./);
+assert.equal(results.hasBaseline, true);
+assert.equal(showStartValues(results, false), true);
+assert.equal(resultsAdminHint(results), null);
+// Start month alone (values empty) counts as saved: "zum Start: –" is honest then.
+const monthOnly = buildClientPortalResults({
+  months,
+  baselineMonth: "2026-03-01",
+  baseline: emptyBaseline(),
+  indexedPages: null,
+  goLiveDate: null,
+});
+assert.equal(monthOnly.hasBaseline, true);
+assert.equal(resultsPeriodText(monthOnly), "Ausgangswert März 2026 · Stand Juni 2026");
 assert.equal(
   resultsComparisonText(null),
   "Wir vergleichen immer mit dem Stand zum Start der Zusammenarbeit, nicht mit dem Vormonat.",
@@ -266,6 +352,106 @@ const capped = buildClientPortalResults({
 assert.equal(capped.series.length, 60);
 assert.equal(capped.series.at(-1)?.month, "2026-12-01");
 assert.equal(capped.series[0]?.showYear, true, "first visible month names its year");
+
+// Fix 1 in the view model: a failed latest pull never shows as 0, "−14" or "−100 %".
+const failedPull = buildClientPortalResults({
+  months: [
+    statsMonthFromRow({ period_month: "2026-09-01", total_clicks: 300, impressions: 9000, rankings_top10: 16, rankings_top3: 5 })!,
+    statsMonthFromRow({ period_month: "2026-10-01", total_clicks: 320, impressions: 9800, rankings_top10: 17, rankings_top3: 5 })!,
+    // November: GSC pull failed and no Sistrix, the ingest route stored 0 everywhere.
+    statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 0, impressions: 0, rankings_top10: 0, rankings_top3: 0 })!,
+  ],
+  baselineMonth: "2026-09-01",
+  baseline: { visitors: 300, keywords_page1: 14, keywords_top3: 4, indexed_pages: 30 },
+  indexedPages: 35,
+  goLiveDate: "2026-09-15",
+});
+assert.equal(failedPull.latestMonth, "2026-10-01", "the overall Stand is the latest month with data");
+assert.equal(resultsPeriodText(failedPull), "Ausgangswert September 2026 · Stand Oktober 2026");
+assert.deepEqual(
+  failedPull.metrics.map((m) => [m.key, m.currentText, m.delta?.text ?? null, m.month, m.monthNote]),
+  [
+    ["visitors", "320", `+7${NBSP}%`, "2026-10-01", null],
+    ["keywords_page1", "17", "+3", "2026-10-01", null],
+    ["keywords_top3", "5", "+1", "2026-10-01", null],
+    ["indexed_pages", "35", "+5", null, null],
+  ],
+);
+assert.ok(
+  failedPull.metrics.every((m) => m.delta?.text !== `${MINUS}100${NBSP}%` && m.delta?.text !== `${MINUS}14`),
+);
+assert.deepEqual(
+  failedPull.series.map((p) => [p.month, p.value]),
+  [
+    ["2026-09-01", 300],
+    ["2026-10-01", 320],
+  ],
+  "the chart ends at the Stand, no empty November bar",
+);
+
+// Only the rankings failed (visitors fine): the ranking tiles fall back and say from when.
+const rankingsFailed = buildClientPortalResults({
+  months: [
+    statsMonthFromRow({ period_month: "2026-10-01", total_clicks: 320, impressions: 9800, rankings_top10: 17, rankings_top3: 5 })!,
+    statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 350, impressions: 9900, rankings_top10: 0, rankings_top3: 0 })!,
+  ],
+  baselineMonth: "2026-10-01",
+  baseline: { visitors: 300, keywords_page1: 14, keywords_top3: 0, indexed_pages: null },
+  indexedPages: null,
+  goLiveDate: null,
+});
+assert.equal(rankingsFailed.latestMonth, "2026-11-01");
+assert.deepEqual(
+  rankingsFailed.metrics.map((m) => [m.key, m.currentText, m.delta?.text ?? null, m.monthNote]),
+  [
+    ["visitors", "350", `+17${NBSP}%`, null],
+    ["keywords_page1", "17", "+3", "Stand Oktober 2026"],
+    // Start value 0: a 0 is a real 0 (the rule only applies above 0).
+    ["keywords_top3", "0", "±0", null],
+    ["indexed_pages", NO_VALUE, null, null],
+  ],
+);
+
+// No month with data at all: "–" with no delta, empty state.
+const noData = buildClientPortalResults({
+  months: [
+    statsMonthFromRow({ period_month: "2026-11-01", total_clicks: 0, impressions: 0, rankings_top10: 0, rankings_top3: 0 })!,
+  ],
+  baselineMonth: "2026-10-01",
+  baseline: { visitors: 300, keywords_page1: 14, keywords_top3: 4, indexed_pages: null },
+  indexedPages: 12,
+  goLiveDate: null,
+});
+assert.equal(noData.hasStats, false);
+assert.deepEqual(
+  noData.metrics.map((m) => [m.currentText, m.delta]),
+  [
+    [NO_VALUE, null],
+    [NO_VALUE, null],
+    [NO_VALUE, null],
+    ["12", null],
+  ],
+  "no 0, no −100 %; indexed pages have no start value here",
+);
+assert.deepEqual(noData.series, []);
+
+// A no-data month inside the range shows as an empty bar ("keine Daten"), not as 0.
+const gap = buildClientPortalResults({
+  months: [
+    statsMonthFromRow({ period_month: "2026-08-01", total_clicks: 280, impressions: 8000, rankings_top10: 15, rankings_top3: 4 })!,
+    statsMonthFromRow({ period_month: "2026-09-01", total_clicks: 0, impressions: 0, rankings_top10: 0, rankings_top3: 0 })!,
+    statsMonthFromRow({ period_month: "2026-10-01", total_clicks: 320, impressions: 9800, rankings_top10: 17, rankings_top3: 5 })!,
+  ],
+  baselineMonth: "2026-08-01",
+  baseline: { visitors: 280, keywords_page1: 15, keywords_top3: 4, indexed_pages: null },
+  indexedPages: null,
+  goLiveDate: null,
+});
+assert.deepEqual(
+  gap.series.map((p) => p.value),
+  [280, null, 320],
+);
+assert.match(visitorsChartLabel(gap.series), /September 2026: keine Daten/);
 
 // --- Admin: "Ausgangswert" -----------------------------------------------------------
 
