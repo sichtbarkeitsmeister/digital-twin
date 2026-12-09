@@ -8,9 +8,11 @@ import assert from "node:assert/strict";
 
 import {
   buildClientEventRescheduleEmail,
+  clientEventRescheduleRecipientKind,
   clientEventRescheduleRecipients,
 } from "../lib/dt/client-portal/event-emails";
 import {
+  approxLabelVisibilityText,
   berlinLocalToUtcIso,
   CLIENT_EVENT_GENERIC_CLIENT_ERROR,
   CLIENT_EVENTS_MISSING_MESSAGE,
@@ -32,6 +34,7 @@ import {
   emptyClientEventInput,
   isMissingClientEventsSchema,
   normalizeApproxLabel,
+  parseApproxLabel,
   splitClientEventsForAdmin,
   upcomingClientEvents,
   utcIsoToBerlinLocal,
@@ -228,6 +231,80 @@ assert.equal(third.icsHref, null);
 // Only approximate ones: nothing is highlighted.
 assert.ok(clientEventListItems(events, new Date("2027-02-01T00:00:00Z")).every((item) => !item.highlighted));
 
+// --- Approximate dates: parsed, sorted, gone once their period is over ------------------------
+
+const month = (year: number, m: number) => year * 12 + m - 1;
+const approxCases: [string | null, [number, number] | null][] = [
+  ["März 2027", [month(2027, 3), month(2027, 3)]],
+  ["ca. Mär. 2027", [month(2027, 3), month(2027, 3)]],
+  ["Mrz 2027", [month(2027, 3), month(2027, 3)]],
+  ["Anfang März 2027", [month(2027, 3), month(2027, 3)]],
+  ["Ende  märz 2027", [month(2027, 3), month(2027, 3)]],
+  ["03/2027", [month(2027, 3), month(2027, 3)]],
+  ["3.2027", [month(2027, 3), month(2027, 3)]],
+  ["Dez 2026", [month(2026, 12), month(2026, 12)]],
+  ["Q2 2027", [month(2027, 4), month(2027, 6)]],
+  ["q2/2027", [month(2027, 4), month(2027, 6)]],
+  ["2. Quartal 2027", [month(2027, 4), month(2027, 6)]],
+  ["H2 2027", [month(2027, 7), month(2027, 12)]],
+  ["1. Halbjahr 2027", [month(2027, 1), month(2027, 6)]],
+  ["Frühjahr 2027", [month(2027, 3), month(2027, 5)]],
+  ["Herbst 2027", [month(2027, 9), month(2027, 11)]],
+  ["2027", [month(2027, 1), month(2027, 12)]],
+  ["Ende 2027", [month(2027, 1), month(2027, 12)]],
+  ["nach dem Relaunch", null],
+  ["Winter 2027", null],
+  ["März", null],
+  ["13/2027", null],
+  ["Q5 2027", null],
+  ["März 1999", null],
+  ["", null],
+  [null, null],
+];
+for (const [label, expected] of approxCases) {
+  const period = parseApproxLabel(label);
+  assert.deepEqual(period ? [period.from, period.to] : null, expected, String(label));
+}
+
+const approxEvents = clientEventsFromRows([
+  row({ id: "march", approx_label: "März 2027", created_at: "2026-12-01T10:00:00+00:00" }),
+  row({ id: "q1", approx_label: "Q1 2027", created_at: "2026-12-03T10:00:00+00:00" }),
+  row({ id: "year", approx_label: "2027", created_at: "2026-12-02T10:00:00+00:00" }),
+  row({ id: "vague", approx_label: "nach dem Relaunch", created_at: "2026-11-01T10:00:00+00:00" }),
+  row({ id: "jan", approx_label: "Januar 2027", created_at: "2026-12-04T10:00:00+00:00" }),
+]);
+const approxIds = (at: string) => upcomingClientEvents(approxEvents, new Date(at), 10).map((event) => event.id);
+assert.deepEqual(
+  approxIds("2026-12-09T12:00:00Z"),
+  ["jan", "q1", "year", "march", "vague"],
+  "by the period's first month, then its last; labels without a period last",
+);
+assert.deepEqual(
+  approxIds("2027-03-31T21:59:59Z"),
+  ["q1", "year", "march", "vague"],
+  "31 March 23:59 German time: January is over, March and Q1 still count",
+);
+assert.deepEqual(approxIds("2027-03-31T22:00:00Z"), ["year", "vague"], "1 April 00:00 German time");
+assert.deepEqual(approxIds("2028-01-01T00:00:00Z"), ["vague"], "only labels without a period stay");
+assert.equal(
+  clientEventListItems(events, new Date("2028-01-15T09:00:00Z")).some((item) => item.whenText === "ca. März 2027"),
+  false,
+  "„ca. März 2027“ is not shown in 2028",
+);
+const approxSplit = splitClientEventsForAdmin(approxEvents, new Date("2027-04-01T09:00:00Z"));
+assert.deepEqual(approxSplit.upcoming.map((event) => event.id), ["year", "vague"]);
+assert.deepEqual(
+  approxSplit.past.map((event) => event.id).sort(),
+  ["jan", "march", "q1"],
+  "the admin finds the expired ones under „Vergangene“",
+);
+
+assert.equal(approxLabelVisibilityText("März 2027"), "Beim Kunden sichtbar bis Ende März 2027.");
+assert.equal(approxLabelVisibilityText("Q2 2027"), "Beim Kunden sichtbar bis Ende Juni 2027.");
+assert.equal(approxLabelVisibilityText("2027"), "Beim Kunden sichtbar bis Ende Dezember 2027.");
+assert.match(approxLabelVisibilityText("nach dem Relaunch") ?? "", /^Kein Monat, Quartal oder Jahr erkannt/);
+assert.equal(approxLabelVisibilityText("ca. "), null);
+
 const requested = clientEventListItems(
   [{ ...events.find((event) => event.id === "next")!, rescheduleNote: "Lieber am 18.", rescheduleRequestedAt: "2026-12-09T13:05:00Z" }],
   now,
@@ -332,11 +409,23 @@ assert.equal(clientEventRescheduleNoteSchema.safeParse("  ").success, false);
 assert.equal(clientEventRescheduleNoteSchema.safeParse("Lieber Freitag ab 14 Uhr").success, true);
 assert.equal(clientEventRescheduleNoteSchema.safeParse("x".repeat(1001)).success, false);
 assert.equal(
-  clientEventRescheduleConfirmation(true),
+  clientEventRescheduleConfirmation("project_lead"),
   "Ihre Anfrage ist bei Ihrer Projektleitung. Sie meldet sich mit einem neuen Termin.",
 );
-assert.ok(!clientEventRescheduleConfirmation(false).includes("Projektleitung"), "no promise without a mail");
+assert.equal(
+  clientEventRescheduleConfirmation("team"),
+  "Ihre Anfrage ist bei Ihrem Team. Es meldet sich mit einem neuen Termin.",
+  "no project lead set: the mail went to the general list",
+);
+assert.equal(
+  clientEventRescheduleConfirmation(null),
+  "Ihre Anfrage ist bei uns eingegangen. Wir melden uns mit einem neuen Termin.",
+  "no promise without a mail",
+);
 
+assert.equal(clientEventRescheduleRecipientKind(" lena@example.com "), "project_lead");
+assert.equal(clientEventRescheduleRecipientKind("  "), "team");
+assert.equal(clientEventRescheduleRecipientKind(null), "team");
 assert.deepEqual(clientEventRescheduleRecipients(" lena@example.com ", ["team@example.com"]), ["lena@example.com"]);
 assert.deepEqual(clientEventRescheduleRecipients("", ["a@example.com", " a@example.com", "b@example.com"]), [
   "a@example.com",

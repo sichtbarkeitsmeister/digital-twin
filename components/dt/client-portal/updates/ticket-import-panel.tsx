@@ -18,6 +18,7 @@ import {
   TICKET_IMPORT_FIELD_LABELS,
   TICKET_IMPORT_FIELDS,
   TICKET_IMPORT_MAX_BYTES,
+  TICKET_IMPORT_MAX_ROWS,
   TICKET_IMPORT_PARSE_PATH,
   TICKET_IMPORT_REQUIRED_FIELDS,
   ticketCellText,
@@ -210,8 +211,9 @@ export function TicketImportPanel({
       <div className="grid gap-1">
         <h4 className={subheading}>Ticket-Export importieren</h4>
         <p className={hintClass}>
-          Export aus dem Ticketsystem für diesen Kunden als Excel (.xlsx) oder CSV. Gelesen wird das erste Blatt, die
-          erste Zeile sind die Spaltennamen. Datum als 09.12.2026, 2026-12-09 oder Excel-Datum.
+          Export aus dem Ticketsystem für diesen Kunden als Excel (.xlsx, nicht das alte .xls) oder CSV, bis{" "}
+          {Math.round(TICKET_IMPORT_MAX_BYTES / 1024 / 1024)} MB und {TICKET_IMPORT_MAX_ROWS} Zeilen. Gelesen wird das
+          erste Blatt, die erste Zeile sind die Spaltennamen. Datum als 09.12.2026, 2026-12-09 oder Excel-Datum.
           {savedMappingLabel ? ` ${savedMappingLabel}.` : ""}
         </p>
       </div>
@@ -257,8 +259,8 @@ export function TicketImportPanel({
       {loaded?.sheet.truncated ? (
         <p className="flex items-start gap-1.5 text-xs font-semibold text-[#7A4600]">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-          Die Datei hat {loaded.sheet.totalRows} Zeilen; gelesen wurden die ersten {loaded.sheet.rows.length}. Bitte den
-          Export auf einen kürzeren Zeitraum begrenzen.
+          Die Datei hat mehr als {TICKET_IMPORT_MAX_ROWS} Zeilen; gelesen wurden die ersten {loaded.sheet.rows.length}.
+          Bitte den Export auf einen kürzeren Zeitraum begrenzen.
         </p>
       ) : null}
 

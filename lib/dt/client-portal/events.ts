@@ -126,7 +126,9 @@ function byStartThenCreated(a: ClientEvent, b: ClientEvent): number {
 
 /**
  * What the Übersicht lists: exact appointments that have not started yet (soonest first), then
- * approximate ones (in the order they were entered), at most `limit`.
+ * approximate ones by the period their label names ("März 2027" before "Q2 2027"; labels that
+ * name no period last, in the order they were entered), at most `limit`. An approximate one
+ * whose period is over ("März 2027" from April 2027 on) is left out like a past appointment.
  */
 export function upcomingClientEvents(
   events: readonly ClientEvent[],
@@ -137,9 +139,21 @@ export function upcomingClientEvents(
   const exact = events
     .filter((event) => event.startsAt !== null && Date.parse(event.startsAt) >= nowMs)
     .sort(byStartThenCreated);
+  const thisMonth = berlinMonthIndex(nowMs);
   const approx = events
     .filter((event) => event.startsAt === null && event.approxLabel !== null)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .map((event) => ({ event, period: parseApproxLabel(event.approxLabel) }))
+    .filter(({ period }) => period === null || period.to >= thisMonth)
+    .sort((a, b) => {
+      if (a.period && b.period) {
+        const diff = a.period.from - b.period.from || a.period.to - b.period.to;
+        if (diff !== 0) return diff;
+      } else if (a.period || b.period) {
+        return a.period ? -1 : 1;
+      }
+      return a.event.createdAt.localeCompare(b.event.createdAt);
+    })
+    .map(({ event }) => event);
   return [...exact, ...approx].slice(0, Math.max(0, limit));
 }
 
@@ -213,6 +227,105 @@ export function utcIsoToBerlinLocal(iso: string | null | undefined): string {
   if (Number.isNaN(ms)) return "";
   const p = zoneParts(ms);
   return `${p.y}-${pad2(p.m)}-${pad2(p.d)}T${pad2(p.h)}:${pad2(p.mi)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Approximate dates ("März 2027", "Q2 2027", "2027")
+// ---------------------------------------------------------------------------
+
+/** A month as one number (year · 12 + month − 1), so periods compare and sort as numbers. */
+function monthIndex(year: number, month: number): number {
+  return year * 12 + month - 1;
+}
+
+/** The current month in German time. */
+function berlinMonthIndex(ms: number): number {
+  const p = zoneParts(ms);
+  return monthIndex(p.y, p.m);
+}
+
+/** First and last month a label names, both inclusive (see monthIndex). */
+export type ApproxPeriod = { from: number; to: number };
+
+const APPROX_MONTHS: Record<string, number> = {
+  januar: 1, jänner: 1, jaenner: 1, jan: 1,
+  februar: 2, feb: 2,
+  märz: 3, maerz: 3, mär: 3, mrz: 3,
+  april: 4, apr: 4,
+  mai: 5,
+  juni: 6, jun: 6,
+  juli: 7, jul: 7,
+  august: 8, aug: 8,
+  september: 9, sept: 9, sep: 9,
+  oktober: 10, okt: 10,
+  november: 11, nov: 11,
+  dezember: 12, dez: 12,
+};
+
+/** Seasons that lie within one year. "Winter 2027" does not, so it is not read. */
+const APPROX_SEASONS: Record<string, [number, number]> = {
+  frühjahr: [3, 5], fruehjahr: [3, 5], frühling: [3, 5], fruehling: [3, 5],
+  sommer: [6, 8],
+  herbst: [9, 11],
+};
+
+function approxYear(text: string): number | null {
+  const year = Number(text);
+  return Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : null;
+}
+
+/**
+ * The months an approximate label names: "März 2027" / "Mär. 2027" / "03/2027" (also with
+ * "Anfang", "Mitte", "Ende" before it), "Q2 2027" / "2. Quartal 2027", "H1 2027" /
+ * "1. Halbjahr 2027", "Frühjahr 2027", "2027". Null for anything else ("nach dem Relaunch"),
+ * which then stays on the card until our team changes it.
+ */
+export function parseApproxLabel(label: string | null | undefined): ApproxPeriod | null {
+  const text = normalizeApproxLabel(label ?? "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/^(anfang|mitte|ende) /, "");
+  const range = (year: number | null, first: number, last: number): ApproxPeriod | null =>
+    year === null ? null : { from: monthIndex(year, first), to: monthIndex(year, last) };
+
+  let match = /^(\p{L}+)\.? ?(\d{4})$/u.exec(text);
+  if (match) {
+    const year = approxYear(match[2]!);
+    const month = APPROX_MONTHS[match[1]!];
+    if (month) return range(year, month, month);
+    const season = APPROX_SEASONS[match[1]!];
+    return season ? range(year, season[0], season[1]) : null;
+  }
+  match = /^(\d{1,2}) ?[./] ?(\d{4})$/.exec(text);
+  if (match) {
+    const month = Number(match[1]);
+    return month >= 1 && month <= 12 ? range(approxYear(match[2]!), month, month) : null;
+  }
+  match = /^(?:q([1-4])|([1-4])\. ?quartal) ?\/? ?(\d{4})$/.exec(text);
+  if (match) {
+    const quarter = Number(match[1] ?? match[2]);
+    return range(approxYear(match[3]!), quarter * 3 - 2, quarter * 3);
+  }
+  match = /^(?:h([12])|([12])\. ?halbjahr) ?\/? ?(\d{4})$/.exec(text);
+  if (match) {
+    const half = Number(match[1] ?? match[2]);
+    return range(approxYear(match[3]!), half * 6 - 5, half * 6);
+  }
+  match = /^(\d{4})$/.exec(text);
+  return match ? range(approxYear(match[1]!), 1, 12) : null;
+}
+
+const MONTH_YEAR = new Intl.DateTimeFormat("de-DE", { month: "long", year: "numeric", timeZone: "UTC" });
+
+/** For the admin form, under "Ungefähr": until when the client sees the appointment. */
+export function approxLabelVisibilityText(label: string): string | null {
+  if (!normalizeApproxLabel(label)) return null;
+  const period = parseApproxLabel(label);
+  if (!period) {
+    return "Kein Monat, Quartal oder Jahr erkannt: bleibt beim Kunden sichtbar, bis Sie den Termin ändern oder löschen.";
+  }
+  const last = MONTH_YEAR.format(new Date(Date.UTC(Math.floor(period.to / 12), period.to % 12, 1)));
+  return `Beim Kunden sichtbar bis Ende ${last}.`;
 }
 
 const DATE_LONG = new Intl.DateTimeFormat("de-DE", {
@@ -439,14 +552,20 @@ export const clientEventRescheduleNoteSchema = z
     `Bitte fassen Sie sich etwas kürzer (höchstens ${CLIENT_EVENT_RESCHEDULE_MAX_LENGTH} Zeichen).`,
   );
 
-/** Only promise that the project lead knows when the e-mail actually went out. */
-export const CLIENT_EVENT_RESCHEDULE_NOTIFIED =
-  "Ihre Anfrage ist bei Ihrer Projektleitung. Sie meldet sich mit einem neuen Termin.";
+/** Who the reschedule e-mail went to: the project lead, else our general notification list. */
+export type ClientEventRescheduleRecipient = "project_lead" | "team";
+
+/** Only promise that someone knows when the e-mail actually went out, and name who it was. */
+export const CLIENT_EVENT_RESCHEDULE_NOTIFIED: Record<ClientEventRescheduleRecipient, string> = {
+  project_lead: "Ihre Anfrage ist bei Ihrer Projektleitung. Sie meldet sich mit einem neuen Termin.",
+  team: "Ihre Anfrage ist bei Ihrem Team. Es meldet sich mit einem neuen Termin.",
+};
 export const CLIENT_EVENT_RESCHEDULE_NOT_NOTIFIED =
   "Ihre Anfrage ist bei uns eingegangen. Wir melden uns mit einem neuen Termin.";
 
-export function clientEventRescheduleConfirmation(notified: boolean): string {
-  return notified ? CLIENT_EVENT_RESCHEDULE_NOTIFIED : CLIENT_EVENT_RESCHEDULE_NOT_NOTIFIED;
+/** `notified`: who got the e-mail; null when none went out. */
+export function clientEventRescheduleConfirmation(notified: ClientEventRescheduleRecipient | null): string {
+  return notified ? CLIENT_EVENT_RESCHEDULE_NOTIFIED[notified] : CLIENT_EVENT_RESCHEDULE_NOT_NOTIFIED;
 }
 
 /** Platform admins see the card as a preview: "Verschieben" would mail the project lead. */

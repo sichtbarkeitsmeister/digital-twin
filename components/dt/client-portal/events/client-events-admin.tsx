@@ -15,6 +15,7 @@ import {
 import { cn } from "@/components/dt/cn";
 import { cpButtonPrimary, cpButtonSecondary, cpPill } from "@/components/dt/client-portal/styles";
 import {
+  approxLabelVisibilityText,
   CLIENT_EVENT_MAX_MINUTES,
   CLIENT_EVENTS_SHOWN,
   clampEventMinutes,
@@ -415,7 +416,10 @@ function EventForm({
               placeholder="März 2027"
               onChange={(event) => set("approxLabel", event.target.value)}
             />
-            <span className={hintClass}>Der Kunde sieht „ca. …“ ohne Uhrzeit und ohne Kalender-Knopf.</span>
+            <span className={hintClass}>
+              Der Kunde sieht „ca. …“ ohne Uhrzeit und ohne Kalender-Knopf.{" "}
+              {approxLabelVisibilityText(form.approxLabel) ?? "Zum Beispiel „März 2027“, „Q2 2027“ oder „2027“."}
+            </span>
           </label>
         )}
       </fieldset>

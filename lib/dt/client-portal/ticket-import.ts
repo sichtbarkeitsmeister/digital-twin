@@ -35,9 +35,19 @@ export const TICKET_IMPORT_FIELD_LABELS: Record<TicketImportField, string> = {
 export const TICKET_IMPORT_MAX_BYTES = 5 * 1024 * 1024;
 /** Rows read from one file; more are cut off with a note. */
 export const TICKET_IMPORT_MAX_ROWS = 1000;
+/**
+ * Sheet rows `xlsx` parses at most: the data rows plus room for the header and a few empty rows.
+ * Rows below are not parsed at all, so a long export costs no more than this.
+ */
+export const TICKET_IMPORT_SHEET_ROWS = TICKET_IMPORT_MAX_ROWS + 50;
 /** Rows per import request (keeps each request small). */
 export const TICKET_IMPORT_BATCH_SIZE = 100;
-export const TICKET_IMPORT_EXTENSIONS = [".xlsx", ".xls", ".csv"] as const;
+/**
+ * .xlsx and CSV only, no old .xls: xlsx 0.18.5 has a known flaw with crafted files
+ * (CVE-2023-30533), so it gets as few formats as possible. readTicketImportFile also checks the
+ * content, since `xlsx` picks its reader by content, not by name.
+ */
+export const TICKET_IMPORT_EXTENSIONS = [".xlsx", ".csv"] as const;
 const MAX_HEADER_LENGTH = 200;
 const MAX_REF_LENGTH = 200;
 
@@ -50,11 +60,12 @@ export type TicketSheet = {
   headers: string[];
   /** Data rows below the header, each as long as `headers`. */
   rows: TicketCell[][];
-  /** Row number of each data row in the sheet (in Excel files as Excel shows it). */
+  /** Row number of each data row as Excel (or, for CSV, an editor) shows it, empty rows counted. */
   rowNumbers: number[];
-  /** Data rows in the file; more than `rows.length` when cut off. */
-  totalRows: number;
+  /** The file has more rows than were read (more than TICKET_IMPORT_MAX_ROWS). */
   truncated: boolean;
+  /** Excel file in the 1904 date system (old Mac Excel): its date numbers count from 1904. */
+  date1904: boolean;
 };
 
 /** Header name per field; null when the field is not mapped. */
@@ -117,18 +128,61 @@ function isEmptyRow(row: readonly TicketCell[]): boolean {
   return row.every((cell) => cell === null);
 }
 
+const CSV_SEPARATORS = [";", "\t", ","] as const;
+export type CsvSeparator = (typeof CSV_SEPARATORS)[number];
+
 /**
- * Rows as `xlsx` gives them (or as a test writes them) → header row and data rows. The first
- * non-empty row is the header. Empty rows are dropped; at most TICKET_IMPORT_MAX_ROWS are kept.
+ * The separator of a CSV file, from its header line only: the first line with content, counting
+ * ";", tab and "," outside quotes. German Excel writes ";" and leaves commas in texts unquoted,
+ * so counting over the data (what `xlsx` does by itself) can pick ",". A leading "sep=;" line
+ * (Excel's own hint) wins. On a tie ";" before tab before ",".
  */
-export function ticketSheetFromRows(rawRows: readonly unknown[][], fileName: string, sheetName: string): TicketSheet {
+export function detectCsvSeparator(text: string): CsvSeparator {
+  const hint = /^sep=(.)(?:\r\n|\r|\n)/.exec(text)?.[1];
+  const known = CSV_SEPARATORS.find((sep) => sep === hint);
+  if (known) return known;
+
+  const counts: Record<CsvSeparator, number> = { ";": 0, "\t": 0, ",": 0 };
+  let quoted = false;
+  let content = false;
+  for (const ch of text) {
+    if (ch === '"') {
+      quoted = !quoted;
+      content = true;
+    } else if (quoted) {
+      continue;
+    } else if (ch === "\n" || ch === "\r") {
+      if (content) break;
+      // Separators only (";;;") is an empty row, not the header.
+      counts[";"] = counts["\t"] = counts[","] = 0;
+    } else if (ch === ";" || ch === "\t" || ch === ",") {
+      counts[ch] += 1;
+    } else if (ch.trim()) {
+      content = true;
+    }
+  }
+  return CSV_SEPARATORS.reduce((best, sep) => (counts[sep] > counts[best] ? sep : best), CSV_SEPARATORS[0]);
+}
+
+/**
+ * Rows as `xlsx` gives them, empty ones included (or as a test writes them) → header row and
+ * data rows. The first non-empty row is the header. Empty rows are dropped; at most
+ * TICKET_IMPORT_MAX_ROWS are kept. `firstRow`: 0-based sheet row of `rawRows[0]`, so row numbers
+ * match the file. `cut`: the reader stopped before the end of the sheet. `date1904`: see
+ * TicketSheet.
+ */
+export function ticketSheetFromRows(
+  rawRows: readonly unknown[][],
+  fileName: string,
+  sheetName: string,
+  options: { firstRow?: number; cut?: boolean; date1904?: boolean } = {},
+): TicketSheet {
+  const firstRow = options.firstRow ?? 0;
   const rows: { cells: TicketCell[]; rowNumber: number }[] = [];
   rawRows.forEach((raw, index) => {
     const cells = (Array.isArray(raw) ? raw : []).map(normalizeCell);
     if (isEmptyRow(cells)) return;
-    // `xlsx` keeps the 0-based row of the sheet on each row array.
-    const sheetRow = (raw as { __rowNum__?: unknown }).__rowNum__;
-    rows.push({ cells, rowNumber: typeof sheetRow === "number" ? sheetRow + 1 : index + 1 });
+    rows.push({ cells, rowNumber: firstRow + index + 1 });
   });
   const [headerRow, ...dataRows] = rows;
   if (!headerRow) throw new TicketImportFileError("Die Tabelle ist leer.");
@@ -161,14 +215,20 @@ export function ticketSheetFromRows(rawRows: readonly unknown[][], fileName: str
     headers,
     rows: kept.map((row) => Array.from({ length: width }, (_, i) => row.cells[i] ?? null)),
     rowNumbers: kept.map((row) => row.rowNumber),
-    totalRows: dataRows.length,
-    truncated: dataRows.length > kept.length,
+    truncated: Boolean(options.cut) || dataRows.length > kept.length,
+    date1904: Boolean(options.date1904),
   };
 }
 
+/** .xlsx files are zip archives: "PK\x03\x04". */
+function isZip(bytes: Uint8Array): boolean {
+  return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
 /**
- * Reads the first sheet of an .xlsx/.xls or .csv file. Dates in Excel files come as serial
- * numbers (parseTicketDate turns them into dates); CSV cells stay text.
+ * Reads the first sheet of an .xlsx or .csv file, at most TICKET_IMPORT_SHEET_ROWS rows of it.
+ * Dates in Excel files come as serial numbers (parseTicketDate turns them into dates); CSV cells
+ * stay text.
  */
 export async function readTicketImportFile(bytes: Uint8Array, fileName: string): Promise<TicketSheet> {
   if (!isTicketImportFileName(fileName)) {
@@ -180,13 +240,33 @@ export async function readTicketImportFile(bytes: Uint8Array, fileName: string):
       `Die Datei ist zu groß (höchstens ${Math.round(TICKET_IMPORT_MAX_BYTES / 1024 / 1024)} MB).`,
     );
   }
+  const isCsv = fileName.trim().toLowerCase().endsWith(".csv");
+  // `xlsx` picks its reader by content, not by name: an old .xls renamed to .xlsx would still
+  // reach the .xls reader. Only real .xlsx (zip) files go to it.
+  if (!isCsv && !isZip(bytes)) {
+    throw new TicketImportFileError(
+      "Das ist keine .xlsx-Datei. Bitte in Excel „Speichern unter“ → Excel-Arbeitsmappe (.xlsx) oder CSV wählen.",
+    );
+  }
 
   const XLSX = await import("xlsx");
+  // Only the first sheet, only its first rows; formulas, rich text and formatted texts are
+  // not needed (cells are read raw).
+  const limits = {
+    sheets: 0,
+    sheetRows: TICKET_IMPORT_SHEET_ROWS,
+    dense: true,
+    cellFormula: false,
+    cellHTML: false,
+  } as const;
   let workbook: WorkBook;
   try {
-    workbook = fileName.trim().toLowerCase().endsWith(".csv")
-      ? XLSX.read(decodeCsvBytes(bytes), { type: "string", raw: true })
-      : XLSX.read(bytes, { type: "array" });
+    if (isCsv) {
+      const text = decodeCsvBytes(bytes);
+      workbook = XLSX.read(text, { ...limits, type: "string", raw: true, FS: detectCsvSeparator(text) });
+    } else {
+      workbook = XLSX.read(bytes, { ...limits, type: "array" });
+    }
   } catch {
     throw new TicketImportFileError("Die Datei konnte nicht gelesen werden. Ist es eine Excel- oder CSV-Datei?");
   }
@@ -194,8 +274,45 @@ export async function readTicketImportFile(bytes: Uint8Array, fileName: string):
   const sheetName = workbook.SheetNames[0];
   const sheet = sheetName ? workbook.Sheets[sheetName] : undefined;
   if (!sheetName || !sheet) throw new TicketImportFileError("Die Datei enthält keine Tabelle.");
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: null, blankrows: false });
-  return ticketSheetFromRows(rows, fileName, sheetName);
+  // Empty rows are kept here (ticketSheetFromRows drops them) so that each row's position gives
+  // its row number; the range may start below row 1.
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: null, blankrows: true });
+  const range = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]) : null;
+  // Excel files keep their real size in "!fullref" when sheetRows cut them; the CSV reader just
+  // stops, so a CSV whose last read row is the limit counts as cut.
+  const cut =
+    typeof sheet["!fullref"] === "string" || (isCsv && range !== null && range.e.r >= TICKET_IMPORT_SHEET_ROWS - 1);
+  const date1904 = !isCsv && Boolean(workbook.Workbook?.WBProps?.date1904);
+  return ticketSheetFromRows(rows, fileName, sheetName, { firstRow: range?.s.r ?? 0, cut, date1904 });
+}
+
+/**
+ * The request body, or null as soon as it grows past `limit` (the rest is not read). For the
+ * upload route: Content-Length can be missing or wrong, and req.formData() would buffer it all.
+ */
+export async function readRequestBodyUpTo(req: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (req.body) {
+    const reader = req.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const body = new Uint8Array(new ArrayBuffer(size));
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 /** Answer of POST /api/dt/client-portal/ticket-import. */
@@ -323,10 +440,14 @@ export function isTicketImportMappingComplete(mapping: TicketImportMapping, head
 const EXCEL_SERIAL_MIN = 25569;
 const EXCEL_SERIAL_MAX = 73415;
 const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
+/** Days between the two Excel date systems: 1904-01-01 is 1462 in the 1900 system. */
+const EXCEL_1904_OFFSET_DAYS = 1462;
 
-function excelSerialToIso(serial: number): string | null {
-  if (!Number.isFinite(serial) || serial < EXCEL_SERIAL_MIN || serial > EXCEL_SERIAL_MAX) return null;
-  return new Date(EXCEL_EPOCH_MS + Math.floor(serial) * 86_400_000).toISOString().slice(0, 10);
+function excelSerialToIso(serial: number, date1904 = false): string | null {
+  if (!Number.isFinite(serial)) return null;
+  const days = Math.floor(serial) + (date1904 ? EXCEL_1904_OFFSET_DAYS : 0);
+  if (days < EXCEL_SERIAL_MIN || days > EXCEL_SERIAL_MAX) return null;
+  return new Date(EXCEL_EPOCH_MS + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 function isoFromParts(y: number, m: number, d: number): string | null {
@@ -341,11 +462,12 @@ const SERIAL = /^\d{5}(?:[.,]\d+)?$/;
 /**
  * A cell → "YYYY-MM-DD", or null when it is not a date. Accepts German dates ("09.12.2026",
  * "9.12.26", with or without time), ISO dates ("2026-12-09", "2026-12-09T14:00:00Z") and Excel
- * serial numbers (46365 = 2026-12-09), also as text.
+ * serial numbers (46365 = 2026-12-09), also as text. `date1904`: number cells of a workbook in
+ * the 1904 date system (44903 = 2026-12-09 there).
  */
-export function parseTicketDate(cell: TicketCell | undefined): string | null {
+export function parseTicketDate(cell: TicketCell | undefined, options: { date1904?: boolean } = {}): string | null {
   if (cell === null || cell === undefined || typeof cell === "boolean") return null;
-  if (typeof cell === "number") return excelSerialToIso(cell);
+  if (typeof cell === "number") return excelSerialToIso(cell, options.date1904);
   const text = cell.trim();
   const german = GERMAN_DATE.exec(text);
   if (german) {
@@ -358,55 +480,44 @@ export function parseTicketDate(cell: TicketCell | undefined): string | null {
   return null;
 }
 
+/**
+ * Words that each mean "done". A status counts as done only when it consists of them alone
+ * ("Erledigt", "Closed", "Geschlossen (gelöst)", "05 Erledigt"); "Fertig" is Jira's German "Done".
+ */
 const DONE_WORDS = new Set([
   "erledigt",
   "done",
   "geschlossen",
   "closed",
+  "abgeschlossen",
   "resolved",
   "gelöst",
   "geloest",
-  "abgeschlossen",
   "fertig",
+  "fertiggestellt",
   "completed",
   "complete",
   "behoben",
   "fixed",
 ]);
 
-/** Words that turn "erledigt" into its opposite, or mark a ticket closed without work done. */
-const NOT_DONE_WORDS = new Set([
-  "nicht",
-  "not",
-  "kein",
-  "keine",
-  "noch",
-  "offen",
-  "open",
-  "reopened",
-  "wieder",
-  "wiedereröffnet",
-  "unresolved",
-  "pending",
-  "abgelehnt",
-  "rejected",
-  "verworfen",
-  "storniert",
-  "cancelled",
-  "canceled",
-  "duplikat",
-  "duplicate",
-  "wontfix",
-]);
+/**
+ * Never done, whatever else the status says: negations, "ready for acceptance", and tickets
+ * closed without the work ("Closed – Won't fix", "Abgelehnt", "Duplikat").
+ */
+const NOT_DONE =
+  /won'?t|zur abnahme|(?:^|[^\p{L}])(?:nicht|not|kein|keine|noch|offen|open|reopened|wieder|wiedereröffnet|unresolved|pending|abgelehnt|rejected|verworfen|storniert|cancell?ed|duplikat|duplicate|wontfix)(?:$|[^\p{L}])/u;
 
-/** Does a status like "Erledigt", "Closed" or "Geschlossen (gelöst)" mean the work is done? */
+/**
+ * Does the status mean the work is done? Only whole values made of done words: "Erledigt",
+ * "CLOSED", "Geschlossen (gelöst)" yes; "Fertig zur Abnahme", "Closed – Won't fix",
+ * "Nicht erledigt", "Zu erledigen", "Erledigt, Kunde informiert" no (the admin can still tick them).
+ */
 export function ticketStatusLooksDone(status: string | null | undefined): boolean {
-  const words = (status ?? "")
-    .toLowerCase()
-    .split(/[^\p{L}]+/u)
-    .filter(Boolean);
-  if (words.some((word) => NOT_DONE_WORDS.has(word))) return false;
-  return words.some((word) => DONE_WORDS.has(word));
+  const value = (status ?? "").toLowerCase().replace(/[’‘`´]/g, "'").replace(/\s+/g, " ").trim();
+  if (!value || NOT_DONE.test(value)) return false;
+  const words = value.split(/[^\p{L}]+/u).filter(Boolean);
+  return words.length > 0 && words.every((word) => DONE_WORDS.has(word));
 }
 
 /** A cell as text: numbers without trailing ".0", booleans as ja/nein. */
@@ -453,7 +564,7 @@ export type TicketImportPreview = {
 };
 
 export function buildTicketImportPreview(
-  sheet: Pick<TicketSheet, "headers" | "rows" | "rowNumbers">,
+  sheet: Pick<TicketSheet, "headers" | "rows" | "rowNumbers"> & Partial<Pick<TicketSheet, "date1904">>,
   mapping: TicketImportMapping,
   existingRefs: Iterable<string>,
 ): TicketImportPreview {
@@ -470,7 +581,7 @@ export function buildTicketImportPreview(
   const rows = sheet.rows.map((cells, index): TicketImportPreviewRow => {
     const cell = (col: number) => (col >= 0 ? cells[col] : null);
     const rawDate = ticketCellText(cell(dateCol));
-    const happenedOn = parseTicketDate(cell(dateCol));
+    const happenedOn = parseTicketDate(cell(dateCol), { date1904: sheet.date1904 });
     const title = truncate(ticketCellText(cell(titleCol)).replace(/\s+/g, " "), CLIENT_UPDATE_TITLE_MAX);
     const text = truncate(ticketCellText(cell(textCol)), CLIENT_UPDATE_TEXT_MAX);
     const externalRef = ticketCellText(cell(refCol)).slice(0, MAX_REF_LENGTH) || null;

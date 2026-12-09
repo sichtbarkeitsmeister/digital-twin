@@ -10,6 +10,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAppBaseUrl } from "@/lib/app-url";
 import {
   buildClientEventRescheduleEmail,
+  clientEventRescheduleRecipientKind,
   clientEventRescheduleRecipients,
 } from "@/lib/dt/client-portal/event-emails";
 import {
@@ -20,6 +21,7 @@ import {
   clientEventWhenText,
   isMissingClientEventsSchema,
   type ClientEvent,
+  type ClientEventRescheduleRecipient,
 } from "@/lib/dt/client-portal/events";
 import { clientPortalHref } from "@/lib/dt/client-portal/tabs";
 import { parseEmailList, sendEmail } from "@/lib/email/mailer";
@@ -93,7 +95,8 @@ export function clientEventUidDomain(): string {
   }
 }
 
-export type NotifyResult = { sent: boolean; reason?: string };
+/** `recipient`: who the e-mail was meant for, so the client is told who has the request. */
+export type NotifyResult = { sent: boolean; recipient: ClientEventRescheduleRecipient; reason?: string };
 
 /**
  * "{Org} möchte „{Termin}“ verschieben: {Text}" to the project lead, else to
@@ -108,6 +111,7 @@ export async function notifyProjectLeadAboutReschedule(input: {
   requesterEmail: string | null;
   userId: string;
 }): Promise<NotifyResult> {
+  const recipient = clientEventRescheduleRecipientKind(input.projectLeadEmail);
   const to = clientEventRescheduleRecipients(input.projectLeadEmail, parseEmailList(process.env.SURVEY_NOTIFICATIONS_TO));
   const mail = buildClientEventRescheduleEmail({
     organisationName: input.organisationName,
@@ -130,14 +134,14 @@ export async function notifyProjectLeadAboutReschedule(input: {
         triggeredByUserId: input.userId,
         metadata: {
           eventId: input.event.id,
-          recipient: input.projectLeadEmail?.trim() ? "project_lead" : "survey_notifications_to",
+          recipient: recipient === "project_lead" ? "project_lead" : "survey_notifications_to",
         },
       },
     });
-    return result.skipped ? { sent: false, reason: "Kein Empfänger hinterlegt." } : { sent: true };
+    return result.skipped ? { sent: false, recipient, reason: "Kein Empfänger hinterlegt." } : { sent: true, recipient };
   } catch (err) {
     const reason = err instanceof Error ? err.message : "E-Mail-Versand fehlgeschlagen.";
     console.error("[client-portal] event reschedule notify:", reason);
-    return { sent: false, reason };
+    return { sent: false, recipient, reason };
   }
 }

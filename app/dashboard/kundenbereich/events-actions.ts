@@ -110,7 +110,7 @@ export async function requestClientEventRescheduleAction(input: {
   revalidatePath(CLIENT_PORTAL_PATH);
 
   // Asked again within a few minutes (double click, second tab): the first request stands.
-  if (result.changed !== true) return { ok: true, message: clientEventRescheduleConfirmation(false) };
+  if (result.changed !== true) return { ok: true, message: clientEventRescheduleConfirmation(null) };
 
   const organisationName = await resolveClientMessageOrganisationName(auth.supabase, organisationId.data);
   const notified = await notifyProjectLeadAboutReschedule({
@@ -129,7 +129,7 @@ export async function requestClientEventRescheduleAction(input: {
       reason: notified.reason ?? "unbekannt",
     });
   }
-  return { ok: true, message: clientEventRescheduleConfirmation(notified.sent) };
+  return { ok: true, message: clientEventRescheduleConfirmation(notified.sent ? notified.recipient : null) };
 }
 
 // ---------------------------------------------------------------------------

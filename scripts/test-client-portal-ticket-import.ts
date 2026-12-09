@@ -3,24 +3,30 @@
  * ticket export (CSV and Excel fixtures), column mapping, dates, status, preview and the rows the
  * import writes; plus milestone and feed selection.
  * Fixtures: scripts/fixtures/client-portal-ticket-export.{csv,xlsx} (the .xlsx has real date
- * cells, which Excel stores as serial numbers).
+ * cells, which Excel stores as serial numbers) and client-portal-ticket-export-commas.csv (";" as
+ * separator, texts full of unquoted commas, as German Excel writes them).
  * Run: npx tsx scripts/test-client-portal-ticket-import.ts
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+import * as XLSX from "xlsx";
+
 import {
   buildTicketImportPreview,
   chunkTicketImportRows,
   decodeCsvBytes,
+  detectCsvSeparator,
   guessTicketImportMapping,
   isTicketImportFileName,
   isTicketImportMappingComplete,
   normalizeTicketImportMapping,
   parseTicketDate,
+  readRequestBodyUpTo,
   readTicketImportFile,
   TICKET_IMPORT_MAX_ROWS,
+  TICKET_IMPORT_SHEET_ROWS,
   ticketCellText,
   ticketImportInsertRows,
   ticketImportMappingMissingColumns,
@@ -51,13 +57,22 @@ import {
 const fixtures = path.join(__dirname, "fixtures");
 const csvBytes = new Uint8Array(readFileSync(path.join(fixtures, "client-portal-ticket-export.csv")));
 const xlsxBytes = new Uint8Array(readFileSync(path.join(fixtures, "client-portal-ticket-export.xlsx")));
+const commasText = readFileSync(path.join(fixtures, "client-portal-ticket-export-commas.csv"), "utf8");
+
+/** An .xlsx in memory: one sheet "Tickets", optionally in the 1904 date system. */
+function xlsxFile(rows: XLSX.CellObject[][] | unknown[][], options: { date1904?: boolean } = {}): Uint8Array {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows as unknown[][]), "Tickets");
+  if (options.date1904) workbook.Workbook = { WBProps: { date1904: true } };
+  return new Uint8Array(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer);
+}
 
 async function main() {
   // --- File names and decoding -----------------------------------------------------
 
   assert.ok(isTicketImportFileName("Export Dezember.XLSX"));
   assert.ok(isTicketImportFileName("tickets.csv"));
-  assert.ok(isTicketImportFileName("alt.xls"));
+  assert.equal(isTicketImportFileName("alt.xls"), false, "no old .xls");
   assert.equal(isTicketImportFileName("tickets.pdf"), false);
 
   const umlauts = "Betreff;Status\nGröße ändern;erledigt\n";
@@ -79,15 +94,14 @@ async function main() {
     "Bearbeiter",
   ]);
   assert.equal(csv.rows.length, 8, "the empty line is dropped");
-  assert.equal(csv.totalRows, 8);
   assert.equal(csv.truncated, false);
+  assert.equal(csv.date1904, false);
   assert.equal(csv.rows[0]![0], "4711", "CSV cells stay text");
   assert.equal(csv.rows[0]![2], "Anfragen aus dem Kontaktformular kommen wieder an; die Testmail an Sie ist raus.");
   assert.equal(csv.rows[1]![1], "Seite „Leistungen“ überarbeitet");
   assert.equal(csv.rows[2]![5], null, "empty cells are null");
-  // The CSV reader skips the empty line 9 itself, so the last row counts as 9 (Excel files keep
-  // their row numbers, see below).
-  assert.deepEqual(csv.rowNumbers, [2, 3, 4, 5, 6, 7, 8, 9]);
+  // Row numbers as in the file: line 9 is empty, the last ticket is on line 10.
+  assert.deepEqual(csv.rowNumbers, [2, 3, 4, 5, 6, 7, 8, 10]);
 
   // The same file as German Excel saves it (Windows-1252) reads the same.
   const csvCp1252 = await readTicketImportFile(
@@ -95,6 +109,50 @@ async function main() {
     "export.csv",
   );
   assert.equal(csvCp1252.rows[6]![2], "Öffnungszeiten über die Feiertage");
+
+  // --- CSV separator: from the header line only ------------------------------------------
+
+  assert.equal(detectCsvSeparator("a;b;c\n1,2,3,4,5,6,7\n"), ";", "commas in the data do not count");
+  assert.equal(detectCsvSeparator("a,b,c\n1;2\n"), ",");
+  assert.equal(detectCsvSeparator("a\tb\tc\r\n1,2\r\n"), "\t");
+  assert.equal(detectCsvSeparator('"x;y;z",b,c\n'), ",", "separators inside quotes do not count");
+  assert.equal(detectCsvSeparator('"Titel\nmit; Umbruch",Status\n'), ",", "a quoted line break is no line end");
+  assert.equal(detectCsvSeparator("\n\n;;;\nTitel,Status\n"), ",", "empty and separator-only lines are skipped");
+  assert.equal(detectCsvSeparator("sep=,\nTitel;Status;Datum\n"), ",", "Excel's sep= line wins");
+  assert.equal(detectCsvSeparator("Titel\nA, B, C\n"), ";", "one column: no comma split of the data");
+  assert.equal(detectCsvSeparator("a;b,c\n"), ";", "tie: semicolon");
+
+  // The fixture really trips the guess of `xlsx` (most frequent character in the first 1 KB)...
+  const unguided = XLSX.read(commasText, { type: "string", raw: true });
+  const unguidedHeader = XLSX.utils.sheet_to_json<unknown[]>(unguided.Sheets[unguided.SheetNames[0]!]!, { header: 1 })[0]!;
+  assert.notEqual(unguidedHeader.length, 5, "without FS the header is not split into its 5 columns");
+  // ...and is read right with the separator from its header line.
+  const commas = await readTicketImportFile(new Uint8Array(Buffer.from(commasText, "utf8")), "export-semikolon.csv");
+  assert.deepEqual(commas.headers, ["Ticket-Nr.", "Betreff, kurz", "Beschreibung", "Status", "Erledigt am"]);
+  assert.equal(commas.rows.length, 4);
+  assert.equal(
+    commas.rows[0]![2],
+    "Meta-Titel, Beschreibungen, Alt-Texte, Überschriften, interne Links, Weiterleitungen, Sitemap geprüft, angepasst und eingereicht",
+  );
+  assert.equal(commas.rows[2]![2], "Komprimiert; WebP, Lazy Loading, Größen, Zuschnitte, Bildtitel", "quoted ; stays text");
+  const commasPreview = buildTicketImportPreview(commas, guessTicketImportMapping(commas.headers), []);
+  assert.deepEqual(
+    commasPreview.rows.map((row) => [row.externalRef, row.title, row.happenedOn, row.preselected]),
+    [
+      ["5101", "SEO, Texte, Bilder", "2026-12-02", true],
+      ["5102", "Formular, Mail", "2026-12-03", false],
+      ["5103", "Bilder, Galerie", "2026-12-04", false],
+      ["5104", "Ladezeit, Caching, CDN", "2026-12-05", true],
+    ],
+    "Won't fix and Fertig zur Abnahme are not pre-checked",
+  );
+
+  const withSepLine = await readTicketImportFile(
+    new Uint8Array(Buffer.from("sep=;\r\nTitel;Datum\r\nA, B, C, D;01.12.2026\r\n", "utf8")),
+    "sep.csv",
+  );
+  assert.deepEqual(withSepLine.headers, ["Titel", "Datum"]);
+  assert.deepEqual(withSepLine.rows, [["A, B, C, D", "01.12.2026"]]);
 
   // --- Mapping ---------------------------------------------------------------------
 
@@ -158,13 +216,53 @@ async function main() {
   assert.equal(parseTicketDate(""), null);
   assert.equal(parseTicketDate(null), null);
   assert.equal(parseTicketDate(true), null);
+  // 1904 date system (old Mac Excel): the same day is 1462 lower.
+  assert.equal(parseTicketDate(44903, { date1904: true }), "2026-12-09");
+  assert.equal(parseTicketDate(44903), "2022-12-08", "read as 1900 it is 4 years and a day off");
+  assert.equal(parseTicketDate("09.12.2026", { date1904: true }), "2026-12-09", "texts are not shifted");
+  assert.equal(parseTicketDate(24106, { date1904: true }), null, "before 1970 is still no date");
 
   // --- Status --------------------------------------------------------------------------
 
-  for (const done of ["Erledigt", "done", "Geschlossen", "CLOSED", "Resolved", "Gelöst", "Geschlossen (gelöst)"]) {
+  const doneStatuses = [
+    "Erledigt",
+    "done",
+    "Geschlossen",
+    "CLOSED",
+    "Resolved",
+    "Abgeschlossen",
+    "Gelöst",
+    "Geschlossen (gelöst)",
+    "Closed (Fixed)",
+    "Fertig",
+    "05 – Erledigt",
+    " erledigt ✓ ",
+  ];
+  for (const done of doneStatuses) {
     assert.equal(ticketStatusLooksDone(done), true, done);
   }
-  for (const open of ["In Arbeit", "Offen", "Nicht erledigt", "Not done", "Unresolved", "Wieder geöffnet", "Closed – rejected", "Geschlossen (Duplikat)", "", null]) {
+  const notDoneStatuses = [
+    "In Arbeit",
+    "Offen",
+    "Nicht erledigt",
+    "Not done",
+    "Unresolved",
+    "Wieder geöffnet",
+    "Closed – rejected",
+    "Closed – Won't fix",
+    "Closed - Won’t Fix",
+    "Closed (Wontfix)",
+    "Fertig zur Abnahme",
+    "Bereit zur Abnahme",
+    "Zu erledigen",
+    "Abgelehnt",
+    "Geschlossen (Duplikat)",
+    "Erledigt, Kunde informiert",
+    "",
+    "  ",
+    null,
+  ];
+  for (const open of notDoneStatuses) {
     assert.equal(ticketStatusLooksDone(open), false, String(open));
   }
 
@@ -198,7 +296,7 @@ async function main() {
   assert.equal(byRow.get(6)!.done, false, "Nicht erledigt");
   assert.equal(byRow.get(7)!.duplicate, "file", "4711 a second time in the file");
   assert.equal(byRow.get(8)!.happenedOn, "2026-12-09");
-  assert.equal(byRow.get(9)!.error, "Kein Datum");
+  assert.equal(byRow.get(10)!.error, "Kein Datum");
 
   assert.deepEqual(preview.counts, { total: 8, selectable: 3, preselected: 3, duplicates: 2, errors: 3 });
 
@@ -265,6 +363,100 @@ async function main() {
       ["4716", "2026-12-09", true],
     ],
   );
+  assert.equal(xlsx.date1904, false);
+  assert.deepEqual(xlsx.rowNumbers, [2, 3, 4, 5, 6]);
+
+  // Empty rows above and between: row numbers stay those Excel shows.
+  const gaps = await readTicketImportFile(
+    xlsxFile([[], ["Titel", "Datum"], [], ["A", 46365], ["B", 46366]]),
+    "luecken.xlsx",
+  );
+  assert.deepEqual(gaps.headers, ["Titel", "Datum"]);
+  assert.deepEqual(gaps.rowNumbers, [4, 5]);
+
+  // The same dates in a workbook saved in the 1904 date system.
+  const dated = (serial: number): XLSX.CellObject => ({ t: "n", v: serial, z: "dd.mm.yyyy" });
+  const mac = await readTicketImportFile(
+    xlsxFile(
+      [
+        [{ t: "s", v: "Titel" }, { t: "s", v: "Erledigt am" }],
+        [{ t: "s", v: "Kontaktformular" }, dated(46359 - 1462)],
+        [{ t: "s", v: "Startseite" }, dated(46365 - 1462)],
+      ],
+      { date1904: true },
+    ),
+    "mac.xlsx",
+  );
+  assert.equal(mac.date1904, true);
+  const macPreview = buildTicketImportPreview(mac, guessTicketImportMapping(mac.headers), []);
+  assert.deepEqual(
+    macPreview.rows.map((row) => row.happenedOn),
+    ["2026-12-03", "2026-12-09"],
+    "1904 workbook: dates are not 4 years and a day early",
+  );
+
+  // --- Limits: only .xlsx (zip) goes to the Excel reader; long sheets are cut while reading ------
+
+  await assert.rejects(readTicketImportFile(csvBytes, "export.xls"), /Excel-Datei \(\.xlsx\)/);
+  await assert.rejects(
+    readTicketImportFile(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]), "alt-umbenannt.xlsx"),
+    /keine \.xlsx-Datei/,
+    "an old .xls renamed to .xlsx never reaches the .xls reader",
+  );
+  await assert.rejects(readTicketImportFile(csvBytes, "export.xlsx"), /keine \.xlsx-Datei/);
+
+  const longRows = [["Titel", "Datum"], ...Array.from({ length: TICKET_IMPORT_SHEET_ROWS + 500 }, (_, i) => [`Ticket ${i}`, 46365])];
+  const longXlsx = await readTicketImportFile(xlsxFile(longRows), "lang.xlsx");
+  assert.equal(longXlsx.rows.length, TICKET_IMPORT_MAX_ROWS);
+  assert.equal(longXlsx.truncated, true);
+  assert.equal(longXlsx.rows.at(-1)![0], `Ticket ${TICKET_IMPORT_MAX_ROWS - 1}`);
+
+  const longCsv = await readTicketImportFile(
+    new Uint8Array(Buffer.from(longRows.map((r) => r.join(";")).join("\n"), "utf8")),
+    "lang.csv",
+  );
+  assert.equal(longCsv.rows.length, TICKET_IMPORT_MAX_ROWS);
+  assert.equal(longCsv.truncated, true);
+
+  // Upload body: read with a cap, then parsed as multipart (what the route does).
+  const form = new FormData();
+  form.set("organisationId", "22222222-2222-4222-8222-222222222222");
+  form.set("file", new File([csvBytes], "export.csv", { type: "text/csv" }));
+  const upload = new Request("http://localhost/upload", { method: "POST", body: form });
+  const contentType = upload.headers.get("content-type") ?? "";
+  const uploaded = await readRequestBodyUpTo(upload, 64 * 1024);
+  assert.ok(uploaded, "a small upload is read");
+  const parsed = await new Response(uploaded, { headers: { "content-type": contentType } }).formData();
+  assert.equal(parsed.get("organisationId"), "22222222-2222-4222-8222-222222222222");
+  const parsedFile = parsed.get("file");
+  assert.ok(parsedFile instanceof File);
+  assert.equal(parsedFile.name, "export.csv");
+  assert.deepEqual(new Uint8Array(await parsedFile.arrayBuffer()), csvBytes);
+
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      controller.enqueue(new Uint8Array(64 * 1024));
+    },
+  });
+  const huge = new Request("http://localhost/upload", {
+    method: "POST",
+    body: endless,
+    headers: { "content-length": "10" },
+    duplex: "half",
+  } as RequestInit);
+  assert.equal(await readRequestBodyUpTo(huge, 256 * 1024), null, "too long, whatever Content-Length says");
+  assert.ok(pulled <= 6, `stops reading at the limit (pulled ${pulled} chunks)`);
+  assert.equal((await readRequestBodyUpTo(new Request("http://localhost/x", { method: "POST" }), 10))?.byteLength, 0);
+
+  // Exactly the limit is not cut.
+  const fullCsv = await readTicketImportFile(
+    new Uint8Array(Buffer.from(longRows.slice(0, TICKET_IMPORT_MAX_ROWS + 1).map((r) => r.join(";")).join("\n"), "utf8")),
+    "voll.csv",
+  );
+  assert.equal(fullCsv.rows.length, TICKET_IMPORT_MAX_ROWS);
+  assert.equal(fullCsv.truncated, false);
 
   // --- Sheet edge cases ----------------------------------------------------------------------
 
@@ -283,8 +475,8 @@ async function main() {
     "many",
   );
   assert.equal(many.rows.length, TICKET_IMPORT_MAX_ROWS);
-  assert.equal(many.totalRows, TICKET_IMPORT_MAX_ROWS + 5);
   assert.equal(many.truncated, true);
+  assert.equal(ticketSheetFromRows([["Titel"], ["A"]], "x.csv", "x", { cut: true }).truncated, true, "the reader stopped early");
 
   await assert.rejects(readTicketImportFile(new Uint8Array(), "leer.csv"), TicketImportFileError);
   await assert.rejects(readTicketImportFile(csvBytes, "export.pdf"), TicketImportFileError);

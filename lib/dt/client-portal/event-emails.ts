@@ -4,7 +4,15 @@
  * SURVEY_NOTIFICATIONS_TO. Covered by scripts/test-client-portal-events.ts.
  * renderBrandedEmail escapes every value (organisation, title and the client's text).
  */
+import type { ClientEventRescheduleRecipient } from "@/lib/dt/client-portal/events";
 import { renderBrandedEmail } from "@/lib/email/templates";
+
+/** Whether the e-mail goes to the project lead or, without one, to the general list. */
+export function clientEventRescheduleRecipientKind(
+  projectLeadEmail: string | null | undefined,
+): ClientEventRescheduleRecipient {
+  return projectLeadEmail?.trim() ? "project_lead" : "team";
+}
 
 /** The project lead from the Kundenbereich settings, else the general notification list. */
 export function clientEventRescheduleRecipients(
