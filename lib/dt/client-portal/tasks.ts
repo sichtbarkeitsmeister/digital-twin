@@ -16,9 +16,13 @@ export const CLIENT_TASKS_TABLE = "dt_client_tasks";
 export const CLIENT_TASK_TEMPLATES_TABLE = "dt_client_task_templates";
 export const CLIENT_TASK_REPORT_RPC = "client_report_task";
 export const CLIENT_TASKS_MIGRATION_FILE = "database/migrations/20261211_dt_client_tasks.sql";
+export const CLIENT_TASKS_REOPENED_AT_MIGRATION_FILE = "database/migrations/20261212_dt_client_tasks_reopened_at.sql";
 
-export const CLIENT_TASK_SELECT =
+/** Columns of the first migration; also the fallback while `reopened_at` is not there yet. */
+export const CLIENT_TASK_SELECT_BASE =
   "id,organisation_id,template_key,title,description,duration_minutes,due_date,cta_kind,cta_label,cta_url,status,reported_at,reported_by,closed_at,closed_by,reopen_note,position,created_at,updated_at";
+
+export const CLIENT_TASK_SELECT = `${CLIENT_TASK_SELECT_BASE},reopened_at`;
 
 export const CLIENT_TASK_TEMPLATE_SELECT =
   "id,key,title,description,duration_minutes,cta_kind,cta_label,position,active";
@@ -79,6 +83,8 @@ export type ClientTask = {
   closedAt: string | null;
   closedBy: string | null;
   reopenNote: string;
+  /** Last time our team reopened the task; "open since" counts from here. */
+  reopenedAt: string | null;
   position: number;
   createdAt: string;
   updatedAt: string | null;
@@ -148,6 +154,7 @@ export function clientTaskFromRow(row: Record<string, unknown>): ClientTask {
     closedAt: textOrNull(row.closed_at),
     closedBy: textOrNull(row.closed_by),
     reopenNote: text(row.reopen_note),
+    reopenedAt: textOrNull(row.reopened_at),
     position: integer(row.position),
     createdAt: text(row.created_at),
     updatedAt: textOrNull(row.updated_at),
@@ -194,8 +201,22 @@ export function isMissingClientTasksSchema(error: { code?: string | null; messag
 
 export const CLIENT_TASKS_MISSING_MESSAGE = `Die Aufgaben-Tabellen fehlen noch. Bitte ${CLIENT_TASKS_MIGRATION_FILE} im Supabase SQL Editor ausführen.`;
 
+/**
+ * True when `reopened_at` is not there yet (second migration not run): Postgres 42703 on a
+ * select, PostgREST PGRST204 on a write.
+ */
+export function isMissingReopenedAtColumn(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false;
+  const message = error.message ?? "";
+  if (!message.includes("reopened_at")) return false;
+  return error.code === "42703" || error.code === "PGRST204" || /does not exist|could not find/i.test(message);
+}
+
 /** User-facing text for an error of `client_report_task` or the tables. */
 export function clientTaskErrorMessage(error: { code?: string | null; message?: string | null }): string {
+  if (isMissingReopenedAtColumn(error)) {
+    return `Die Spalte reopened_at fehlt noch. Bitte ${CLIENT_TASKS_REOPENED_AT_MIGRATION_FILE} im Supabase SQL Editor ausführen.`;
+  }
   if (isMissingClientTasksSchema(error)) return CLIENT_TASKS_MISSING_MESSAGE;
   const message = error.message ?? "";
   if (message.includes("not_authenticated")) return "Bitte erneut anmelden.";
@@ -241,11 +262,19 @@ export function isoDateInGermany(timestamp: string | null | undefined): string |
   return todayInGermany(date);
 }
 
-/** Days a task has been open, counted from its creation date in Germany; never negative. */
-export function clientTaskAgeDays(createdAt: string, today: string): number {
-  const created = isoDateInGermany(createdAt);
-  if (!created) return 0;
-  return Math.max(0, daysBetweenIso(created, today));
+/**
+ * Since when a task is open: the last reopen by our team, else its creation. A task reopened
+ * today is "seit heute offen", however old it is.
+ */
+export function clientTaskOpenSince(task: Pick<ClientTask, "createdAt" | "reopenedAt">): string {
+  return task.reopenedAt && isoDateInGermany(task.reopenedAt) ? task.reopenedAt : task.createdAt;
+}
+
+/** Days from a timestamp (calendar date in Germany) to today; never negative. */
+export function clientTaskAgeDays(since: string, today: string): number {
+  const start = isoDateInGermany(since);
+  if (!start) return 0;
+  return Math.max(0, daysBetweenIso(start, today));
 }
 
 export function taskAgeText(days: number): string {
@@ -263,9 +292,12 @@ export function isClientTaskOverdue(task: Pick<ClientTask, "dueDate">, today: st
 }
 
 /** "bis Fr., 18.12." when a due date is set, else "seit X Tagen offen". */
-export function clientTaskTimingText(task: Pick<ClientTask, "dueDate" | "createdAt">, today: string): string {
+export function clientTaskTimingText(
+  task: Pick<ClientTask, "dueDate" | "createdAt" | "reopenedAt">,
+  today: string,
+): string {
   if (task.dueDate && isIsoDate(task.dueDate)) return taskDeadlineText(task.dueDate);
-  return taskAgeText(clientTaskAgeDays(task.createdAt, today));
+  return taskAgeText(clientTaskAgeDays(clientTaskOpenSince(task), today));
 }
 
 /** "ca. 3 Min.", or null for 0 minutes. */
@@ -496,6 +528,62 @@ export function clientTaskRowFromTemplate(
 /** Position for the next new task: after all others. */
 export function nextClientTaskPosition(tasks: readonly Pick<ClientTask, "position">[]): number {
   return tasks.reduce((max, task) => Math.max(max, task.position + 1), 0);
+}
+
+/**
+ * Splits the chosen standard tasks: those the organisation already has open or reported are
+ * skipped (a done one may be added again, e.g. a second "Text prüfen").
+ */
+export function splitTemplatesToAdd<T extends Pick<ClientTaskTemplate, "key">>(
+  chosen: readonly T[],
+  existing: readonly Pick<ClientTask, "templateKey" | "status">[],
+): { add: T[]; skipped: T[] } {
+  const active = new Set(
+    existing.filter((task) => task.status !== "done" && task.templateKey).map((task) => task.templateKey),
+  );
+  const add: T[] = [];
+  const skipped: T[] = [];
+  for (const template of chosen) (active.has(template.key) ? skipped : add).push(template);
+  return { add, skipped };
+}
+
+function taskCount(n: number): string {
+  return n === 1 ? "1 Aufgabe" : `${n} Aufgaben`;
+}
+
+/** Toast after "Ausgewählte hinzufügen". */
+export function addTemplatesResultMessage(
+  added: number,
+  skipped: readonly Pick<ClientTaskTemplate, "title">[],
+): string {
+  const titles = skipped.map((template) => `„${template.title}“`).join(", ");
+  if (added === 0) {
+    return skipped.length === 1
+      ? `Nichts hinzugefügt: ${titles} ist schon offen oder gemeldet.`
+      : `Nichts hinzugefügt: Alle ${skipped.length} sind schon offen oder gemeldet (${titles}).`;
+  }
+  const addedText = `${taskCount(added)} hinzugefügt.`;
+  if (skipped.length === 0) return addedText;
+  return `${addedText} ${skipped.length} übersprungen, weil schon offen oder gemeldet: ${titles}.`;
+}
+
+/**
+ * Columns for "Wieder öffnen". `reopened_at` restarts "seit X Tagen offen"; leave it out with
+ * `withReopenedAt: false` while the column does not exist yet.
+ */
+export function clientTaskReopenPatch(
+  note: string,
+  options: { now?: Date; withReopenedAt?: boolean } = {},
+): Record<string, unknown> {
+  return {
+    status: "open",
+    reopen_note: note.trim(),
+    ...(options.withReopenedAt === false ? {} : { reopened_at: (options.now ?? new Date()).toISOString() }),
+    reported_at: null,
+    reported_by: null,
+    closed_at: null,
+    closed_by: null,
+  };
 }
 
 export const reopenNoteSchema = z

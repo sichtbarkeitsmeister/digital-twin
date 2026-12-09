@@ -27,6 +27,7 @@ export async function TasksSlot({ ctx }: ClientPortalBlockProps) {
     <ClientTasksCard
       organisationId={ctx.organisationId}
       items={clientTaskItems(tasks, { today: ctx.today, organisationId: ctx.organisationId })}
+      isPlatformAdmin={ctx.isPlatformAdmin}
       sourceBadge={
         <SourceBadge ctx={ctx}>Standardliste, pro Kunde zusammengeklickt · eigene Aufgaben ergänzbar</SourceBadge>
       }
