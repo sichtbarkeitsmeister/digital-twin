@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   buildClientMessageReplyEmail,
   buildClientMessageTeamEmail,
+  clientMessageReplyToAddress,
   clientMessageTeamRecipients,
 } from "../lib/dt/client-portal/message-emails";
 import {
@@ -21,6 +22,7 @@ import {
   clientMessageReplyUpdate,
   clientMessageRest,
   clientMessagesFromRows,
+  clientMessageSentConfirmation,
   clientMessageTitle,
   formatClientMessageDate,
   formatClientMessageDateTime,
@@ -98,8 +100,32 @@ assert.equal(
   clientMessageInputSchema.safeParse({ kind: "frage", body: "x".repeat(CLIENT_MESSAGE_MAX_LENGTH + 1) }).success,
   false,
 );
-assert.equal(clientMessageReplyInputSchema.safeParse({ status: "erledigt", reply: "" }).success, true);
-assert.equal(clientMessageReplyInputSchema.safeParse({ status: "offen", reply: "" }).success, false);
+const loadedUpdatedAt = "2026-12-09T14:00:00.123456+00:00";
+assert.equal(
+  clientMessageReplyInputSchema.safeParse({ status: "erledigt", reply: "", replyEdited: false, loadedUpdatedAt }).success,
+  true,
+);
+assert.equal(
+  clientMessageReplyInputSchema.safeParse({ status: "offen", reply: "", replyEdited: false, loadedUpdatedAt }).success,
+  false,
+);
+// The form must say which version it was loaded with.
+assert.equal(clientMessageReplyInputSchema.safeParse({ status: "erledigt", reply: "", replyEdited: false }).success, false);
+assert.equal(
+  clientMessageReplyInputSchema.safeParse({ status: "erledigt", reply: "", replyEdited: false, loadedUpdatedAt: "gestern" })
+    .success,
+  false,
+);
+// The exact string goes into the update filter, so it must come back unchanged.
+assert.equal(
+  clientMessageReplyInputSchema.parse({ status: "erledigt", reply: "", replyEdited: false, loadedUpdatedAt }).loadedUpdatedAt,
+  loadedUpdatedAt,
+);
+
+// --- Confirmation after sending ---------------------------------------------------------
+
+assert.equal(clientMessageSentConfirmation(true), "Gesendet. Ihr Team wurde informiert.");
+assert.equal(clientMessageSentConfirmation(false), "Ihre Nachricht ist bei uns eingegangen.");
 
 // --- Reply updates ------------------------------------------------------------------
 
@@ -107,22 +133,53 @@ const now = "2026-12-10T09:00:00.000Z";
 const admin = "44444444-4444-4444-8444-444444444444";
 
 // First answer: sets reply, who and when; notifies.
-let update = clientMessageReplyUpdate({ reply: null }, { status: "in_arbeit", reply: "  Machen wir.  " }, admin, now);
+let update = clientMessageReplyUpdate(
+  { reply: null },
+  { status: "in_arbeit", reply: "  Machen wir.  ", replyEdited: true },
+  admin,
+  now,
+);
 assert.deepEqual(update.row, { status: "in_arbeit", reply: "Machen wir.", replied_by: admin, replied_at: now });
 assert.equal(update.notifyAuthor, true);
 
 // Only the status changes: no reply columns, no e-mail.
-update = clientMessageReplyUpdate({ reply: "Machen wir." }, { status: "erledigt", reply: "Machen wir. " }, admin, now);
+update = clientMessageReplyUpdate(
+  { reply: "Machen wir." },
+  { status: "erledigt", reply: "Machen wir. ", replyEdited: false },
+  admin,
+  now,
+);
 assert.deepEqual(update.row, { status: "erledigt" });
 assert.equal(update.notifyAuthor, false);
 
+// Stale form of another admin (loaded before the answer, field untouched, so it sends ""):
+// the stored answer stays. (The version check in the action rejects such a form anyway.)
+update = clientMessageReplyUpdate({ reply: "Machen wir." }, { status: "erledigt", reply: "", replyEdited: false }, admin, now);
+assert.deepEqual(update.row, { status: "erledigt" });
+assert.equal(update.notifyAuthor, false);
+
+// Field edited, but back to the stored text: nothing to change.
+update = clientMessageReplyUpdate(
+  { reply: "Machen wir." },
+  { status: "in_arbeit", reply: "Machen wir.", replyEdited: true },
+  admin,
+  now,
+);
+assert.deepEqual(update.row, { status: "in_arbeit" });
+assert.equal(update.notifyAuthor, false);
+
 // Changed answer: notifies again.
-update = clientMessageReplyUpdate({ reply: "Machen wir." }, { status: "erledigt", reply: "Erledigt, siehe Website." }, admin, now);
+update = clientMessageReplyUpdate(
+  { reply: "Machen wir." },
+  { status: "erledigt", reply: "Erledigt, siehe Website.", replyEdited: true },
+  admin,
+  now,
+);
 assert.equal(update.row.reply, "Erledigt, siehe Website.");
 assert.equal(update.notifyAuthor, true);
 
-// Answer removed: clears who and when; no e-mail.
-update = clientMessageReplyUpdate({ reply: "Machen wir." }, { status: "in_arbeit", reply: "" }, admin, now);
+// Answer deliberately removed: clears who and when; no e-mail.
+update = clientMessageReplyUpdate({ reply: "Machen wir." }, { status: "in_arbeit", reply: "", replyEdited: true }, admin, now);
 assert.deepEqual(update.row, { status: "in_arbeit", reply: null, replied_by: null, replied_at: null });
 assert.equal(update.notifyAuthor, false);
 
@@ -145,6 +202,16 @@ assert.deepEqual(clientMessageTeamRecipients("", ["a@example.com", " a@example.c
   "b@example.com",
 ]);
 assert.deepEqual(clientMessageTeamRecipients(null, []), []);
+
+// --- Reply-To of the answer mail --------------------------------------------------------
+
+assert.equal(clientMessageReplyToAddress(" admin@sbkm.example ", "lead@sbkm.example"), "admin@sbkm.example");
+assert.equal(clientMessageReplyToAddress(null, "lead@sbkm.example"), "lead@sbkm.example");
+assert.equal(clientMessageReplyToAddress("", " lead@sbkm.example "), "lead@sbkm.example");
+assert.equal(clientMessageReplyToAddress("kein-at-zeichen", "lead@sbkm.example"), "lead@sbkm.example");
+assert.equal(clientMessageReplyToAddress("a@b.de\r\nBcc: x@y.de", null), null, "no header injection");
+assert.equal(clientMessageReplyToAddress("Name <a@b.de>", null), null);
+assert.equal(clientMessageReplyToAddress(null, undefined), null);
 
 // --- E-mail to the team -------------------------------------------------------------
 

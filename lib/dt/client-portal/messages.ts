@@ -28,6 +28,26 @@ export const CLIENT_MESSAGE_MAX_LENGTH = 5000;
 /** Same-author limit per window, so a stuck button cannot flood the project lead's inbox. */
 export const CLIENT_MESSAGE_RATE_LIMIT = { count: 10, minutes: 10 } as const;
 
+/** Admin page with every open message of every organisation ("Postfach"). */
+export const CLIENT_MESSAGES_ADMIN_PATH = "/dashboard/admin/kundenbereich-nachrichten";
+
+/** Confirmation under "Nachricht senden": only promise a mail when one actually went out. */
+export const CLIENT_MESSAGE_SENT_NOTIFIED = "Gesendet. Ihr Team wurde informiert.";
+export const CLIENT_MESSAGE_SENT_NOT_NOTIFIED = "Ihre Nachricht ist bei uns eingegangen.";
+
+export function clientMessageSentConfirmation(teamNotified: boolean): string {
+  return teamNotified ? CLIENT_MESSAGE_SENT_NOTIFIED : CLIENT_MESSAGE_SENT_NOT_NOTIFIED;
+}
+
+/**
+ * Platform admins viewing a client's tab get this instead of the form: they would write as
+ * themselves and mail the project lead.
+ */
+export const CLIENT_MESSAGE_ADMIN_COMPOSE_NOTE = "Nachrichten schreibt der Kunde. Antworten Sie im Postfach.";
+
+/** A reply form was loaded before someone else saved this message. */
+export const CLIENT_MESSAGE_CONFLICT_MESSAGE = "Diese Nachricht wurde inzwischen geändert – bitte neu laden.";
+
 export const CLIENT_MESSAGE_KINDS = ["frage", "aenderung", "problem"] as const;
 export type ClientMessageKind = (typeof CLIENT_MESSAGE_KINDS)[number];
 
@@ -179,23 +199,34 @@ export const clientMessageReplyInputSchema = z.object({
     .string()
     .trim()
     .max(CLIENT_MESSAGE_MAX_LENGTH, `Antwort: höchstens ${CLIENT_MESSAGE_MAX_LENGTH} Zeichen.`),
+  /** Did the admin change the reply field? If not, the stored reply is left alone. */
+  replyEdited: z.boolean(),
+  /** `updated_at` of the row the form was loaded with; the save only applies to that version. */
+  loadedUpdatedAt: z
+    .string()
+    .trim()
+    .refine((value) => !Number.isNaN(Date.parse(value)), "Ungültiger Stand der Nachricht. Bitte neu laden."),
 });
 
 export type ClientMessageReplyInput = z.infer<typeof clientMessageReplyInputSchema>;
 
 /**
- * Columns to update for a saved reply. `replied_by`/`replied_at` change only when the answer
- * text changes. `notifyAuthor` is true when there is a new or changed answer: then the author
- * gets the "Sie haben eine Antwort" e-mail. A status change alone sends nothing.
+ * Columns to update for a saved reply. The reply columns are only touched when the admin
+ * edited the field and the text differs from the stored one; `replied_by`/`replied_at` follow
+ * the text. `notifyAuthor` is true when there is a new or changed answer: then the author gets
+ * the "Sie haben eine Antwort" e-mail. A status change alone sends nothing.
+ *
+ * Stale forms are caught separately: the update only applies to the row version
+ * `input.loadedUpdatedAt` (see saveClientMessageReplyAction).
  */
 export function clientMessageReplyUpdate(
   previous: Pick<ClientMessage, "reply">,
-  input: ClientMessageReplyInput,
+  input: Pick<ClientMessageReplyInput, "status" | "reply" | "replyEdited">,
   adminUserId: string,
   nowIso: string,
 ): { row: Record<string, unknown>; replyChanged: boolean; notifyAuthor: boolean } {
   const reply = input.reply.trim() || null;
-  const replyChanged = (previous.reply?.trim() || null) !== reply;
+  const replyChanged = input.replyEdited && (previous.reply?.trim() || null) !== reply;
   const row: Record<string, unknown> = { status: input.status };
   if (replyChanged) {
     row.reply = reply;

@@ -152,6 +152,19 @@ export async function loadOpenClientMessages(
   };
 }
 
+/**
+ * Sidebar dot for platform admins: messages still "Eingegangen" across all organisations.
+ * 0 when the table is missing or cannot be read, so the dashboard never breaks over it.
+ */
+export async function countNewClientMessages(supabase: SupabaseClient): Promise<number> {
+  const { count, error } = await supabase
+    .from(CLIENT_MESSAGES_TABLE)
+    .select("id", { count: "exact", head: true })
+    .eq("status", "eingegangen");
+  if (error) return 0;
+  return count ?? 0;
+}
+
 /** Absolute link to the organisation's "Hilfe und Nachrichten" tab. */
 export function clientMessagesUrl(organisationId: string): string {
   return `${getAppBaseUrl()}${clientPortalHref({ organisationId, tab: "requests" })}`;
@@ -203,11 +216,15 @@ export async function notifyTeamAboutClientMessage(input: {
   }
 }
 
-/** Best-effort: tells the author that there is an answer (with a short preview and the link). */
+/**
+ * Best-effort: tells the author that there is an answer (with a short preview and the link).
+ * `replyTo` (see clientMessageReplyToAddress) makes an answer to the mail reach a person.
+ */
 export async function notifyAuthorAboutReply(input: {
   supabase: SupabaseClient;
   message: ClientMessage;
   adminUserId: string;
+  replyTo: string | null;
 }): Promise<NotifyResult & { to: string | null }> {
   const { message } = input;
   if (!message.reply) return { sent: false, to: null, reason: "Keine Antwort." };
@@ -229,11 +246,12 @@ export async function notifyAuthorAboutReply(input: {
       subject: mail.subject,
       text: mail.text,
       html: mail.html,
+      replyTo: input.replyTo ?? undefined,
       context: {
         kind: "client_portal.message_reply",
         organisationId: message.organisationId,
         triggeredByUserId: input.adminUserId,
-        metadata: { messageId: message.id, status: message.status },
+        metadata: { messageId: message.id, status: message.status, replyTo: input.replyTo },
       },
     });
     return result.skipped ? { sent: false, to, reason: "Kein Empfänger." } : { sent: true, to };

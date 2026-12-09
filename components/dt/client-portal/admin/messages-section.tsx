@@ -4,7 +4,11 @@ import { cn } from "@/components/dt/cn";
 import type { ClientPortalAdminSectionProps } from "@/components/dt/client-portal/admin/types";
 import { ClientMessageReplyEditor } from "@/components/dt/client-portal/messages/message-reply-editor";
 import { cpMuted } from "@/components/dt/client-portal/styles";
-import { CLIENT_MESSAGES_MIGRATION_FILE, CLIENT_MESSAGES_TABLE } from "@/lib/dt/client-portal/messages";
+import {
+  CLIENT_MESSAGES_ADMIN_PATH,
+  CLIENT_MESSAGES_MIGRATION_FILE,
+  CLIENT_MESSAGES_TABLE,
+} from "@/lib/dt/client-portal/messages";
 import { loadClientMessagesForAdmin } from "@/lib/dt/client-portal/messages-server";
 import { createClient } from "@/lib/supabase/server";
 
@@ -36,7 +40,7 @@ export async function MessagesSection({ ctx }: ClientPortalAdminSectionProps) {
           ? "Noch keine Nachrichten von diesem Kunden."
           : `${loaded.items.length} ${loaded.items.length === 1 ? "Nachricht" : "Nachrichten"}, davon ${open} offen.`}{" "}
         Alle offenen Nachrichten aller Kunden:{" "}
-        <Link href="/dashboard/admin/kundenbereich-nachrichten" className="font-semibold underline underline-offset-2">
+        <Link href={CLIENT_MESSAGES_ADMIN_PATH} className="font-semibold underline underline-offset-2">
           Kundenbereich-Nachrichten
         </Link>
       </p>

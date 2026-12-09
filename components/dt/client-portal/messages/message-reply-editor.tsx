@@ -43,14 +43,22 @@ export function ClientMessageReplyEditor({
   const [status, setStatus] = useState<ClientMessageStatus>(message.status);
   const [pending, startTransition] = useTransition();
 
-  const dirty = reply.trim() !== initialReply.trim() || status !== message.status;
-  const willNotify = reply.trim() !== "" && reply.trim() !== initialReply.trim();
+  // Only an edited field touches the stored reply; a stale form is rejected by the server.
+  const replyEdited = reply.trim() !== initialReply.trim();
+  const dirty = replyEdited || status !== message.status;
+  const willNotify = replyEdited && reply.trim() !== "";
 
   function save() {
     startTransition(async () => {
-      const result = await saveClientMessageReplyAction({ messageId: message.id, reply: { reply, status } });
+      const result = await saveClientMessageReplyAction({
+        messageId: message.id,
+        reply: { reply, status, replyEdited, loadedUpdatedAt: message.updatedAt },
+      });
       if (!result.ok) {
-        toast.error(result.message);
+        toast.error(
+          result.message,
+          result.conflict ? { action: { label: "Neu laden", onClick: () => router.refresh() } } : undefined,
+        );
         return;
       }
       toast.success(result.message);

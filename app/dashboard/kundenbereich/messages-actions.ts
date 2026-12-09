@@ -3,9 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { requireClientPortalAccess } from "@/lib/dt/client-portal/access";
+import { loadClientPortalSettings, requireClientPortalAccess } from "@/lib/dt/client-portal/access";
+import { clientMessageReplyToAddress } from "@/lib/dt/client-portal/message-emails";
 import {
+  CLIENT_MESSAGE_ADMIN_COMPOSE_NOTE,
+  CLIENT_MESSAGE_CONFLICT_MESSAGE,
   CLIENT_MESSAGE_RATE_LIMIT,
+  CLIENT_MESSAGES_ADMIN_PATH,
   CLIENT_MESSAGES_MIGRATION_FILE,
   CLIENT_MESSAGES_SELECT,
   CLIENT_MESSAGES_TABLE,
@@ -13,6 +17,7 @@ import {
   clientMessageInputSchema,
   clientMessageReplyInputSchema,
   clientMessageReplyUpdate,
+  clientMessageSentConfirmation,
   isMissingClientMessagesTable,
   type ClientMessageInput,
   type ClientMessageReplyInput,
@@ -26,10 +31,10 @@ import { CLIENT_PORTAL_PATH } from "@/lib/dt/client-portal/tabs";
 import { isPlatformAdmin } from "@/lib/dt/org-access";
 import { createClient } from "@/lib/supabase/server";
 
-/** Admin overview of open messages across all organisations. */
-const ADMIN_MESSAGES_PATH = "/dashboard/admin/kundenbereich-nachrichten";
-
-export type ClientMessageActionResult = { ok: true; message: string } | { ok: false; message: string };
+export type ClientMessageActionResult =
+  | { ok: true; message: string }
+  /** `conflict`: the form is stale (someone else saved in between); reload before saving. */
+  | { ok: false; message: string; conflict?: boolean };
 
 const uuidSchema = z.string().uuid();
 
@@ -50,7 +55,7 @@ async function currentUser() {
   return { supabase, userId: user.id, email: user.email ?? null };
 }
 
-/** Client (or a platform admin on the client's behalf) writes a new message. */
+/** The client writes a new message. Platform admins answer instead (see the note in the tab). */
 export async function sendClientMessageAction(input: {
   organisationId: string;
   message: ClientMessageInput;
@@ -68,6 +73,8 @@ export async function sendClientMessageAction(input: {
 
   const access = await requireClientPortalAccess(auth.supabase, auth.userId, organisationId.data);
   if (!access.ok) return { ok: false, message: access.message };
+  // The tab hides the form for admins; this keeps them from writing as themselves via the action.
+  if (access.isPlatformAdmin) return { ok: false, message: CLIENT_MESSAGE_ADMIN_COMPOSE_NOTE };
 
   const since = new Date(Date.now() - CLIENT_MESSAGE_RATE_LIMIT.minutes * 60_000).toISOString();
   const recent = await auth.supabase
@@ -100,20 +107,32 @@ export async function sendClientMessageAction(input: {
   if (!saved) return { ok: false, message: "Die Nachricht konnte nicht gespeichert werden." };
 
   const organisationName = await resolveClientMessageOrganisationName(auth.supabase, organisationId.data);
-  await notifyTeamAboutClientMessage({
+  const notified = await notifyTeamAboutClientMessage({
     message: saved,
     organisationName,
     projectLeadEmail: access.portal?.projectLeadEmail ?? null,
     authorEmail: auth.email,
     userId: auth.userId,
   });
+  if (!notified.sent) {
+    // Saved and listed in the admin inbox, but nobody got a mail: worth a look in the logs.
+    console.warn("[client-portal] message saved, team not notified:", {
+      organisationId: organisationId.data,
+      messageId: saved.id,
+      reason: notified.reason ?? "unbekannt",
+    });
+  }
 
   revalidatePath(CLIENT_PORTAL_PATH);
-  revalidatePath(ADMIN_MESSAGES_PATH);
-  return { ok: true, message: "Gesendet. Ihr Team wurde informiert." };
+  revalidatePath(CLIENT_MESSAGES_ADMIN_PATH);
+  return { ok: true, message: clientMessageSentConfirmation(notified.sent) };
 }
 
-/** Platform admins: answer and/or set the status. A new answer e-mails the author. */
+/**
+ * Platform admins: answer and/or set the status. Applies only to the row version the form was
+ * loaded with, so a stale form cannot overwrite another admin's answer. A new answer e-mails
+ * the author, with the answering admin (else the project lead) as Reply-To.
+ */
 export async function saveClientMessageReplyAction(input: {
   messageId: string;
   reply: ClientMessageReplyInput;
@@ -143,25 +162,34 @@ export async function saveClientMessageReplyAction(input: {
 
   const update = clientMessageReplyUpdate(previous, parsed.data, auth.userId, new Date().toISOString());
 
+  // Optimistic lock: no row matches when someone saved this message after the form loaded.
   const { data, error } = await auth.supabase
     .from(CLIENT_MESSAGES_TABLE)
     .update(update.row)
     .eq("id", messageId.data)
+    .eq("updated_at", parsed.data.loadedUpdatedAt)
     .select(CLIENT_MESSAGES_SELECT)
     .maybeSingle();
   if (error) return { ok: false, message: dbErrorMessage(error) };
   const saved = data ? clientMessageFromRow(data as Record<string, unknown>) : null;
-  if (!saved) return { ok: false, message: "Die Nachricht konnte nicht gespeichert werden." };
+  if (!saved) return { ok: false, message: CLIENT_MESSAGE_CONFLICT_MESSAGE, conflict: true };
 
   revalidatePath(CLIENT_PORTAL_PATH);
-  revalidatePath(ADMIN_MESSAGES_PATH);
+  revalidatePath(CLIENT_MESSAGES_ADMIN_PATH);
 
   if (!update.notifyAuthor) return { ok: true, message: "Gespeichert." };
+
+  let replyTo = clientMessageReplyToAddress(auth.email, null);
+  if (!replyTo) {
+    const portal = await loadClientPortalSettings(auth.supabase, saved.organisationId);
+    replyTo = clientMessageReplyToAddress(null, portal.portal?.projectLeadEmail);
+  }
 
   const notified = await notifyAuthorAboutReply({
     supabase: auth.supabase,
     message: saved,
     adminUserId: auth.userId,
+    replyTo,
   });
   if (notified.sent) return { ok: true, message: `Gespeichert. ${notified.to} wurde per E-Mail informiert.` };
   return {

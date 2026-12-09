@@ -1,7 +1,8 @@
 /**
  * E-mail texts for "Hilfe und Nachrichten" (pure; sent by ./messages-server.ts).
  * - New message → the team (project lead, else SURVEY_NOTIFICATIONS_TO), with the whole text.
- * - New answer → the author, with a short preview and the link only.
+ * - New answer → the author, with a short preview and the link only; Reply-To is the admin
+ *   who answered (else the project lead).
  */
 import {
   CLIENT_MESSAGE_KIND_LABELS,
@@ -19,6 +20,24 @@ export function clientMessageTeamRecipients(projectLeadEmail: string | null | un
   const lead = projectLeadEmail?.trim();
   if (lead) return [lead];
   return Array.from(new Set(fallback.map((address) => address.trim()).filter(Boolean)));
+}
+
+const PLAIN_EMAIL = /^[^\s@<>,;:"()]+@[^\s@<>,;:"()]+\.[^\s@<>,;:"()]+$/;
+
+/**
+ * Reply-To of the "Sie haben eine Antwort" e-mail, so a client answering the mail reaches a
+ * person: the admin who saved the answer, else the project lead. Null when neither is a plain
+ * address (the mail then has no Reply-To).
+ */
+export function clientMessageReplyToAddress(
+  adminEmail: string | null | undefined,
+  projectLeadEmail: string | null | undefined,
+): string | null {
+  for (const candidate of [adminEmail, projectLeadEmail]) {
+    const address = candidate?.trim();
+    if (address && PLAIN_EMAIL.test(address)) return address;
+  }
+  return null;
 }
 
 export type EmailContent = { subject: string; text: string; html: string };

@@ -9,6 +9,7 @@ import { userCanManageAnyDtAgents } from "@/lib/dt/org-access";
 import { userCanViewAnyDtUsage } from "@/lib/dt/usage/access";
 import { countPendingDtAgentEditRequests } from "@/lib/dt/agent-edit-requests";
 import { countUnreviewedCompanyProfileEdits } from "@/lib/dt/company-profile";
+import { countNewClientMessages } from "@/lib/dt/client-portal/messages-server";
 
 export default function DashboardLayout({
   children,
@@ -56,6 +57,7 @@ async function DashboardLayoutContent({ children }: { children: React.ReactNode 
     pendingSurveyQuestionsCount,
     pendingAgentEditRequestsCount,
     pendingCompanyProfileEditsCount,
+    newClientMessagesCount,
   ] = await Promise.all([
     isPlatformAdmin
       ? Promise.resolve(true)
@@ -75,6 +77,7 @@ async function DashboardLayoutContent({ children }: { children: React.ReactNode 
     isPlatformAdmin
       ? countUnreviewedCompanyProfileEdits(supabase)
       : Promise.resolve(0),
+    isPlatformAdmin ? countNewClientMessages(supabase) : Promise.resolve(0),
   ]);
 
   return (
@@ -86,6 +89,7 @@ async function DashboardLayoutContent({ children }: { children: React.ReactNode 
       pendingSurveyQuestionsCount={pendingSurveyQuestionsCount}
       pendingAgentEditRequestsCount={pendingAgentEditRequestsCount}
       pendingCompanyProfileEditsCount={pendingCompanyProfileEditsCount}
+      newClientMessagesCount={newClientMessagesCount}
     >
       {children}
     </DashboardShell>

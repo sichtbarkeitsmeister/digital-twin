@@ -24,6 +24,7 @@ export function DashboardShell({
   pendingSurveyQuestionsCount,
   pendingAgentEditRequestsCount,
   pendingCompanyProfileEditsCount,
+  newClientMessagesCount,
 }: {
   children: React.ReactNode;
   isPlatformAdmin: boolean;
@@ -33,6 +34,7 @@ export function DashboardShell({
   pendingSurveyQuestionsCount?: number;
   pendingAgentEditRequestsCount?: number;
   pendingCompanyProfileEditsCount?: number;
+  newClientMessagesCount?: number;
 }) {
   // One element for both the desktop aside and the mobile drawer.
   const sidebar = (
@@ -44,6 +46,7 @@ export function DashboardShell({
       pendingSurveyQuestionsCount={pendingSurveyQuestionsCount ?? 0}
       pendingAgentEditRequestsCount={pendingAgentEditRequestsCount ?? 0}
       pendingCompanyProfileEditsCount={pendingCompanyProfileEditsCount ?? 0}
+      newClientMessagesCount={newClientMessagesCount ?? 0}
     />
   );
 
