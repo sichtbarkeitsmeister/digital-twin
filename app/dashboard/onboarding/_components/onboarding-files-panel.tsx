@@ -69,6 +69,8 @@ function FilePreview(props: { file: DtOnboardingFileRow }) {
 export function OnboardingFilesPanel(props: {
   organisationId: string | null;
   onCountChange?: (count: number) => void;
+  /** Kundenbereich task from `?task=`: the upload route reports it as done. */
+  taskId?: string | null;
 }) {
   const organisationId = props.organisationId;
   const onCountChange = props.onCountChange;
@@ -151,14 +153,22 @@ export function OnboardingFilesPanel(props: {
           fileName: file.name,
           mimeType: startJson.mimeType || mimeType,
           sizeBytes: file.size,
+          ...(props.taskId ? { taskId: props.taskId } : {}),
         }),
       });
-      const completeJson = (await completeRes.json()) as { ok?: boolean; message?: string };
+      const completeJson = (await completeRes.json()) as {
+        ok?: boolean;
+        message?: string;
+        taskReported?: { title: string } | null;
+      };
       if (!completeJson.ok) {
         toast.error(completeJson.message ?? "Upload fehlgeschlagen.");
         return;
       }
       toast.success(`„${file.name}“ hochgeladen.`);
+      if (completeJson.taskReported) {
+        toast.success(`Aufgabe „${completeJson.taskReported.title}“ als erledigt gemeldet. Ihr Team prüft sie.`);
+      }
       await reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Upload fehlgeschlagen.");

@@ -723,6 +723,7 @@ Alle Mails gehen über SMTP (`lib/email/mailer.ts`). Versandversuche stehen in d
 | Willkommen für einen neuen Firmeninhaber | der Inhaber |
 | Willkommen im Portal / Magic Link für das Team | die betreffende Person |
 | SEO-Hinweis | Firmeninhaber, plus optional `DT_SEO_ALERT_EMAIL` |
+| Kunde meldet im Kundenbereich eine Aufgabe als erledigt (Knopf oder Hochladen) | Projektleitung aus dem Kundenbereich, sonst die Liste `SURVEY_NOTIFICATIONS_TO` |
 
 ### Jobs
 
