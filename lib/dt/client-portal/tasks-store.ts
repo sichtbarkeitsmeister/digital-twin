@@ -235,7 +235,12 @@ export async function notifyClientTaskReported(input: {
           { label: "Aufgabe", value: input.taskTitle },
           {
             label: "Weg",
-            value: input.via === "upload" ? "automatisch beim Hochladen einer Datei" : "Klick auf „Als erledigt melden“",
+            value:
+              input.via === "upload"
+                ? "automatisch beim Hochladen einer Datei"
+                : input.via === "access"
+                  ? "automatisch beim Speichern unter „Unterlagen und Zugänge“"
+                  : "Klick auf „Als erledigt melden“",
           },
           ...(reporter ? [{ label: "Gemeldet von", value: reporter }] : []),
         ],

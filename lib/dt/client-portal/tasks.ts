@@ -329,11 +329,11 @@ export function clientTaskCtaLabel(task: Pick<ClientTask, "ctaKind" | "ctaLabel"
 // ---------------------------------------------------------------------------
 
 /**
- * Where upload and access tasks lead. "Unterlagen und Zugänge" in the Kundenbereich has no
- * upload or access fields yet, so for now the existing Onboarding page takes them; its upload
- * reports the task automatically. Switch to "portal-docs" once that tab can take them.
+ * Where upload and access tasks lead: "Unterlagen und Zugänge" in the Kundenbereich
+ * (`?tab=docs&task=`). An upload there, or saving the form for an access task, reports the task.
+ * "onboarding" would send them to /dashboard/onboarding again (still works with `?task=`).
  */
-export const CLIENT_TASK_DOCS_TARGET = "onboarding" as "onboarding" | "portal-docs";
+export const CLIENT_TASK_DOCS_TARGET = "portal-docs" as "onboarding" | "portal-docs";
 
 export function clientTaskDocsHref(organisationId: string, taskId: string): string {
   if (CLIENT_TASK_DOCS_TARGET === "portal-docs") {
@@ -618,7 +618,7 @@ export function moveClientTask(
 // E-mail when the client reports a task
 // ---------------------------------------------------------------------------
 
-export type ClientTaskReportVia = "button" | "upload";
+export type ClientTaskReportVia = "button" | "upload" | "access";
 
 export const CLIENT_TASK_REPORTED_EMAIL_KIND = "client_portal.task_reported";
 
@@ -645,7 +645,9 @@ export function clientTaskReportedText(input: {
     "",
     input.via === "upload"
       ? "Weg: automatisch beim Hochladen einer Datei."
-      : "Weg: Klick auf „Als erledigt melden“.",
+      : input.via === "access"
+        ? "Weg: automatisch beim Speichern unter „Unterlagen und Zugänge“."
+        : "Weg: Klick auf „Als erledigt melden“.",
   ];
   if (input.reporter) lines.push(`Gemeldet von: ${input.reporter}`);
   lines.push(
