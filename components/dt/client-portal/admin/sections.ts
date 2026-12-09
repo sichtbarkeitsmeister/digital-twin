@@ -1,4 +1,5 @@
 import { PortalSettingsSection } from "@/components/dt/client-portal/admin/portal-settings-section";
+import { ClientTasksSection } from "@/components/dt/client-portal/admin/tasks-section";
 import type { ClientPortalAdminSection } from "@/components/dt/client-portal/admin/types";
 
 /**
@@ -13,4 +14,5 @@ export const CLIENT_PORTAL_ADMIN_SECTIONS: readonly ClientPortalAdminSection[] =
       "Freischaltung, Projektstand, Phase, Onlinegang, Projektleitung und digitaler Zwilling. Der Kunde kann hier nichts ändern.",
     Component: PortalSettingsSection,
   },
+  { id: "tasks", title: "Von Ihnen benötigt (Aufgaben für den Kunden)", description: "Aus der Standardliste zusammenklicken oder eigene Aufgaben anlegen. Gemeldete Aufgaben bestätigen oder mit Hinweis wieder öffnen.", Component: ClientTasksSection },
 ];

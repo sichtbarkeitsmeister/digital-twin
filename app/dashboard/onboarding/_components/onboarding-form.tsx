@@ -67,6 +67,8 @@ function formatUpdatedAt(value: string | null) {
 export function OnboardingForm(props: {
   organisationId: string | null;
   organisations: Array<{ id: string; name: string; slug?: string | null }>;
+  /** Kundenbereich task from `?task=`, passed on to the upload. */
+  taskId?: string | null;
 }) {
   const organisationId = props.organisationId;
   const [isPending, startTransition] = useTransition();
@@ -228,6 +230,7 @@ export function OnboardingForm(props: {
           <OnboardingFilesPanel
             organisationId={organisationId}
             onCountChange={setFileCount}
+            taskId={props.taskId}
           />
         </CardContent>
       </Card>
