@@ -22,6 +22,7 @@ export type EmailPayload = {
   subject: string;
   text: string;
   html?: string;
+  replyTo?: string;
   context?: EmailSendContext;
 };
 
@@ -131,6 +132,7 @@ export async function sendEmail(payload: EmailPayload) {
       subject: payload.subject,
       text: payload.text,
       html: payload.html,
+      replyTo: payload.replyTo,
     });
 
     await logEmailSend({

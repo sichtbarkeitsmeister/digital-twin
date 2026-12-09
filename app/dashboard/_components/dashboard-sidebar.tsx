@@ -20,6 +20,7 @@ import {
   Sparkles,
   Users,
   Mail,
+  MessageSquare,
   Phone,
   ScanSearch,
   ScrollText,
@@ -88,6 +89,7 @@ export function DashboardSidebar({
   pendingSurveyQuestionsCount,
   pendingAgentEditRequestsCount,
   pendingCompanyProfileEditsCount,
+  newClientMessagesCount,
 }: {
   isPlatformAdmin: boolean;
   /** Same rule as the page: platform admins, or members of an org with an enabled Kundenbereich. */
@@ -97,6 +99,8 @@ export function DashboardSidebar({
   pendingSurveyQuestionsCount: number;
   pendingAgentEditRequestsCount: number;
   pendingCompanyProfileEditsCount: number;
+  /** Kundenbereich messages still "Eingegangen" (platform admins). */
+  newClientMessagesCount: number;
 }) {
   const mainItems: NavItem[] = [
     ...(canViewClientPortal
@@ -237,6 +241,7 @@ export function DashboardSidebar({
       showDot: pendingCompanyProfileEditsCount > 0,
       match: (pathname: string) => pathname.startsWith("/dashboard/admin/company-edits"),
     },
+    { label: "Kundenbereich-Nachrichten", href: "/dashboard/admin/kundenbereich-nachrichten", icon: MessageSquare, showDot: newClientMessagesCount > 0 },
     {
       label: "Plattform-Übersicht",
       href: "/dashboard/admin/organisations",
