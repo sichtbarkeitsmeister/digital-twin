@@ -81,6 +81,10 @@ const LIGHT_TOKENS = {
 const fieldClass =
   "h-11 w-full min-w-0 rounded-[12px] border border-sbkm-ink-200 bg-white px-3 text-sm text-sbkm-navy placeholder:text-sbkm-ink-400 focus:border-sbkm-navy focus:outline-none focus:ring-2 focus:ring-sbkm-navy/20 disabled:bg-sbkm-ink-50 disabled:text-sbkm-ink-600";
 const labelClass = "text-sm font-semibold text-sbkm-navy";
+// The Onboarding page's steps end with "Onboarding speichern"; here the button is "Speichern".
+const PASSFLOW_STEPS = [...DT_ONBOARDING_PASSFLOW_STEPS.slice(0, 2), "Den Passflow-Link hier einfügen und unten speichern."];
+const secretFieldClass =
+  "[&_button]:h-11 [&_button]:rounded-[12px] [&_button]:border-sbkm-ink-200 [&_input]:h-11 [&_input]:rounded-[12px] [&_input]:border-sbkm-ink-200 [&_input]:bg-white [&_input]:text-sbkm-navy";
 
 const STATUS_TONE: Record<DocsAreaStatus, string> = {
   complete: "bg-sbkm-mint-50 text-[#0F7A57] ring-1 ring-inset ring-sbkm-mint-100",
@@ -375,7 +379,7 @@ export function PortalDocsForm({
           <p className="text-sm font-semibold">Lieber nicht hier eintragen? Dann über Passflow.</p>
           <p className={cn("text-sm", cpMuted)}>{DT_ONBOARDING_PASSFLOW_INTRO}</p>
           <ol className="list-decimal space-y-0.5 pl-5 text-sm">
-            {DT_ONBOARDING_PASSFLOW_STEPS.map((step) => (
+            {PASSFLOW_STEPS.map((step) => (
               <li key={step}>{step}</li>
             ))}
           </ol>
@@ -528,8 +532,8 @@ function Area({
       aria-labelledby={headingId}
       className={cn(cpCard, cpCardPadding, "grid scroll-mt-4 gap-4", focused && "ring-2 ring-sbkm-navy")}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
           <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-full bg-sbkm-navy text-sm font-bold text-white">
             {number}
           </span>
@@ -540,7 +544,7 @@ function Area({
             {description ? <p className={cn("text-sm", cpMuted)}>{description}</p> : null}
           </div>
         </div>
-        <span className={cn(cpPill, STATUS_TONE[status])}>{DOCS_AREA_STATUS_LABELS[status]}</span>
+        <span className={cn(cpPill, "shrink-0", STATUS_TONE[status])}>{DOCS_AREA_STATUS_LABELS[status]}</span>
       </div>
       {children}
     </section>
@@ -607,7 +611,10 @@ function SecretInput({
       <label htmlFor={id} className={labelClass}>
         {label}
       </label>
-      <SecretField id={id} value={value} onChange={readOnly ? undefined : onChange} readOnly={readOnly} disabled={disabled} />
+      {/* SecretField takes no className: match the other fields from here (height, radius, border). */}
+      <div className={secretFieldClass}>
+        <SecretField id={id} value={value} onChange={readOnly ? undefined : onChange} readOnly={readOnly} disabled={disabled} />
+      </div>
     </div>
   );
 }
