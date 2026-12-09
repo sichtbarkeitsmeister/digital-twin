@@ -13,6 +13,7 @@ import {
   CLIENT_TASK_REPORT_RPC,
   CLIENT_TASK_REPORTED_EMAIL_KIND,
   CLIENT_TASK_SELECT,
+  CLIENT_TASK_SELECT_BASE,
   CLIENT_TASK_TEMPLATE_SELECT,
   CLIENT_TASK_TEMPLATES_TABLE,
   CLIENT_TASKS_TABLE,
@@ -25,6 +26,7 @@ import {
   clientTaskTemplateFromRow,
   isClientTaskStatus,
   isMissingClientTasksSchema,
+  isMissingReopenedAtColumn,
   sortClientTasks,
   type ClientTask,
   type ClientTaskCtaKind,
@@ -32,6 +34,7 @@ import {
   type ClientTaskStatus,
   type ClientTaskTemplate,
 } from "@/lib/dt/client-portal/tasks";
+import { isPlatformAdmin } from "@/lib/dt/org-access";
 import { getAppBaseUrl, parseEmailList, sendEmail } from "@/lib/email/mailer";
 import { renderBrandedEmail } from "@/lib/email/templates";
 import { organisationOptionLabel } from "@/lib/shared/organisation-option";
@@ -41,20 +44,28 @@ function loadError(error: { code?: string; message: string }): ClientPortalLoadE
   return { message: clientTaskErrorMessage(error), missingTable: isMissingClientTasksSchema(error) };
 }
 
-/** All tasks of an organisation (RLS: members and platform admins), in client order. */
+/**
+ * All tasks of an organisation (RLS: members and platform admins), in client order.
+ * Until `20261212_dt_client_tasks_reopened_at.sql` has run, it reads without `reopened_at`
+ * ("seit X Tagen offen" then counts from creation, as before).
+ */
 export async function loadClientTasks(
   supabase: SupabaseClient,
   organisationId: string,
 ): Promise<{ tasks: ClientTask[]; error: ClientPortalLoadError | null }> {
-  const { data, error } = await supabase
-    .from(CLIENT_TASKS_TABLE)
-    .select(CLIENT_TASK_SELECT)
-    .eq("organisation_id", organisationId)
-    .order("position", { ascending: true })
-    .order("created_at", { ascending: true });
+  const query = (columns: string) =>
+    supabase
+      .from(CLIENT_TASKS_TABLE)
+      .select(columns)
+      .eq("organisation_id", organisationId)
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true });
+  let { data, error } = await query(CLIENT_TASK_SELECT);
+  if (error && isMissingReopenedAtColumn(error)) ({ data, error } = await query(CLIENT_TASK_SELECT_BASE));
   if (error) return { tasks: [], error: loadError(error) };
   return {
-    tasks: sortClientTasks((data ?? []).map((row) => clientTaskFromRow(row as Record<string, unknown>))),
+    // The column list is a variable, so supabase-js cannot type the rows.
+    tasks: sortClientTasks(((data ?? []) as unknown as Record<string, unknown>[]).map(clientTaskFromRow)),
     error: null,
   };
 }
@@ -96,9 +107,12 @@ export async function loadUserLabels(userIds: readonly (string | null)[]): Promi
   }
 }
 
+export const CLIENT_TASK_ADMIN_REPORT_MESSAGE =
+  "Nur der Kunde kann Aufgaben als erledigt melden. Als Admin bitte oben im Admin-Kasten bestätigen.";
+
 export type ReportClientTaskResult =
   | { ok: true; changed: boolean; status: ClientTaskStatus; title: string }
-  | { ok: false; message: string; reason: "not_found" | "wrong_kind" | "error" };
+  | { ok: false; message: string; reason: "admin" | "not_found" | "wrong_kind" | "error" };
 
 /**
  * Reports a task as done for the signed-in user: `client_report_task` (open → reported; checks
@@ -106,6 +120,10 @@ export type ReportClientTaskResult =
  * A task that is already reported or done stays as it is and sends no second e-mail.
  *
  * `requireKind` limits it to one kind of task (the upload route only reports upload tasks).
+ *
+ * Platform admins are refused: they see the Kundenbereich as a preview, and a click (or an
+ * upload on the onboarding page) must not mark the task reported or mail the project lead.
+ * They confirm in the admin panel instead.
  */
 export async function reportClientTask(
   supabase: SupabaseClient,
@@ -117,6 +135,10 @@ export async function reportClientTask(
     requireKind?: ClientTaskCtaKind;
   },
 ): Promise<ReportClientTaskResult> {
+  if (await isPlatformAdmin(supabase, input.userId)) {
+    return { ok: false, message: CLIENT_TASK_ADMIN_REPORT_MESSAGE, reason: "admin" };
+  }
+
   // Read first (RLS), so a task id from another organisation or of the wrong kind never
   // reaches the function.
   const { data: row, error: readError } = await supabase

@@ -5,7 +5,10 @@
 import assert from "node:assert/strict";
 
 import {
+  addTemplatesResultMessage,
   clientTaskAgeDays,
+  clientTaskOpenSince,
+  clientTaskReopenPatch,
   clientTaskCtaLabel,
   clientTaskDocsHref,
   clientTaskErrorMessage,
@@ -28,11 +31,13 @@ import {
   formatTaskDueDate,
   isClientTaskOverdue,
   isMissingClientTasksSchema,
+  isMissingReopenedAtColumn,
   isSafeTaskUrl,
   moveClientTask,
   nextClientTaskPosition,
   reopenNoteSchema,
   sortClientTasks,
+  splitTemplatesToAdd,
   sumTaskMinutes,
   summarizeClientTaskItems,
   taskAgeText,
@@ -64,6 +69,7 @@ function task(overrides: Partial<ClientTask> = {}): ClientTask {
     closedAt: null,
     closedBy: null,
     reopenNote: "",
+    reopenedAt: null,
     position: seq,
     createdAt: "2026-12-01T10:00:00+00:00",
     updatedAt: null,
@@ -109,6 +115,68 @@ assert.equal(
 assert.equal(isClientTaskOverdue({ dueDate: "2026-12-08" }, "2026-12-09"), true);
 assert.equal(isClientTaskOverdue({ dueDate: "2026-12-09" }, "2026-12-09"), false, "due today is not overdue");
 assert.equal(isClientTaskOverdue({ dueDate: null }, "2026-12-09"), false);
+
+// --- Reopened tasks count from the reopen time -------------------------------
+
+{
+  const today = "2026-12-09";
+  const old = { createdAt: "2026-11-18T09:00:00Z", dueDate: null };
+  assert.equal(clientTaskTimingText({ ...old, reopenedAt: null }, today), "seit 21 Tagen offen");
+  assert.equal(
+    clientTaskTimingText({ ...old, reopenedAt: "2026-12-09T08:15:00Z" }, today),
+    "seit heute offen",
+    "reopened today: not 21 days",
+  );
+  assert.equal(clientTaskTimingText({ ...old, reopenedAt: "2026-12-07T16:00:00Z" }, today), "seit 2 Tagen offen");
+  // 23:30 UTC on 8 Dec is already 9 Dec in Germany.
+  assert.equal(clientTaskTimingText({ ...old, reopenedAt: "2026-12-08T23:30:00Z" }, today), "seit heute offen");
+  assert.equal(clientTaskOpenSince({ createdAt: "2026-11-18T09:00:00Z", reopenedAt: "kaputt" }), "2026-11-18T09:00:00Z");
+  assert.equal(clientTaskOpenSince({ createdAt: "2026-11-18T09:00:00Z", reopenedAt: null }), "2026-11-18T09:00:00Z");
+  // A due date still wins over the age.
+  assert.equal(
+    clientTaskTimingText({ ...old, dueDate: "2026-12-18", reopenedAt: "2026-12-09T08:15:00Z" }, today),
+    "bis Fr., 18.12.",
+  );
+
+  // The client card and the admin list use the same text.
+  const reopened = task({ createdAt: "2026-11-18T09:00:00Z", reopenedAt: "2026-12-09T08:15:00Z", reopenNote: "Bitte als SVG." });
+  const [item] = clientTaskItems([reopened], { today, organisationId: ORG });
+  assert.equal(item!.timingText, "seit heute offen");
+  assert.equal(item!.reopenNote, "Bitte als SVG.");
+
+  assert.equal(clientTaskFromRow({ reopened_at: "2026-12-09T08:15:00+00:00" }).reopenedAt, "2026-12-09T08:15:00+00:00");
+  assert.equal(clientTaskFromRow({}).reopenedAt, null, "column not there yet");
+
+  const now = new Date("2026-12-09T08:15:00Z");
+  assert.deepEqual(clientTaskReopenPatch(" Bitte als SVG. ", { now }), {
+    status: "open",
+    reopen_note: "Bitte als SVG.",
+    reopened_at: "2026-12-09T08:15:00.000Z",
+    reported_at: null,
+    reported_by: null,
+    closed_at: null,
+    closed_by: null,
+  });
+  assert.equal("reopened_at" in clientTaskReopenPatch("x", { withReopenedAt: false }), false);
+
+  assert.equal(
+    isMissingReopenedAtColumn({ code: "42703", message: "column dt_client_tasks.reopened_at does not exist" }),
+    true,
+  );
+  assert.equal(
+    isMissingReopenedAtColumn({
+      code: "PGRST204",
+      message: "Could not find the 'reopened_at' column of 'dt_client_tasks' in the schema cache",
+    }),
+    true,
+  );
+  assert.equal(isMissingReopenedAtColumn({ code: "42703", message: "column dt_client_tasks.other does not exist" }), false);
+  assert.equal(isMissingReopenedAtColumn(null), false);
+  assert.match(
+    clientTaskErrorMessage({ code: "42703", message: "column dt_client_tasks.reopened_at does not exist" }),
+    /20261212_dt_client_tasks_reopened_at\.sql/,
+  );
+}
 
 // --- Minutes ---------------------------------------------------------------
 
@@ -293,6 +361,52 @@ assert.deepEqual(
   assert.deepEqual(moveClientTask(list, "nope", "up"), []);
   assert.equal(nextClientTaskPosition(list), 6);
   assert.equal(nextClientTaskPosition([]), 0);
+}
+
+// --- Standard list: no second open or reported copy --------------------------
+
+{
+  const tpl = (key: string, title: string) => ({ key, title });
+  const chosen = [
+    tpl("logo", "Logo hochladen"),
+    tpl("cms", "Zugang zu WordPress eintragen"),
+    tpl("photos", "Fotos hochladen"),
+    tpl("testmail", "Testmail bestätigen"),
+  ];
+  const existing = [
+    task({ templateKey: "logo", status: "open" }),
+    task({ templateKey: "cms", status: "reported" }),
+    task({ templateKey: "photos", status: "done" }),
+    task({ templateKey: null, status: "open", title: "Eigene" }),
+  ];
+  const { add, skipped } = splitTemplatesToAdd(chosen, existing);
+  assert.deepEqual(add.map((t) => t.key), ["photos", "testmail"], "done tasks may be added again");
+  assert.deepEqual(skipped.map((t) => t.key), ["logo", "cms"]);
+
+  assert.deepEqual(splitTemplatesToAdd(chosen, []).skipped, []);
+  assert.deepEqual(
+    splitTemplatesToAdd([tpl("logo", "Logo hochladen")], existing),
+    { add: [], skipped: [tpl("logo", "Logo hochladen")] },
+  );
+
+  assert.equal(addTemplatesResultMessage(2, []), "2 Aufgaben hinzugefügt.");
+  assert.equal(addTemplatesResultMessage(1, []), "1 Aufgabe hinzugefügt.");
+  assert.equal(
+    addTemplatesResultMessage(2, skipped),
+    "2 Aufgaben hinzugefügt. 2 übersprungen, weil schon offen oder gemeldet: „Logo hochladen“, „Zugang zu WordPress eintragen“.",
+  );
+  assert.equal(
+    addTemplatesResultMessage(1, [tpl("logo", "Logo hochladen")]),
+    "1 Aufgabe hinzugefügt. 1 übersprungen, weil schon offen oder gemeldet: „Logo hochladen“.",
+  );
+  assert.equal(
+    addTemplatesResultMessage(0, [tpl("logo", "Logo hochladen")]),
+    "Nichts hinzugefügt: „Logo hochladen“ ist schon offen oder gemeldet.",
+  );
+  assert.equal(
+    addTemplatesResultMessage(0, skipped),
+    "Nichts hinzugefügt: Alle 2 sind schon offen oder gemeldet („Logo hochladen“, „Zugang zu WordPress eintragen“).",
+  );
 }
 
 // --- Admin input ------------------------------------------------------------

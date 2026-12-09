@@ -37,14 +37,19 @@ const KIND_ICON: Record<ClientTaskCtaKind, typeof Upload> = {
 /**
  * "Von Ihnen benötigt" on the Übersicht. Items come from the server with their texts; this
  * component only reports tasks and re-numbers. Reported tasks count as done for the client.
+ *
+ * Platform admins see it as a preview without the report buttons (the server refuses them too):
+ * a report would mail the project lead. They confirm in the admin panel instead.
  */
 export function ClientTasksCard({
   organisationId,
   items,
+  isPlatformAdmin = false,
   sourceBadge,
 }: {
   organisationId: string;
   items: ClientTaskItem[];
+  isPlatformAdmin?: boolean;
   /** `<SourceBadge>` from the server; null for clients. */
   sourceBadge?: ReactNode;
 }) {
@@ -59,7 +64,7 @@ export function ClientTasksCard({
   const { entries, openCount, totalMinutes } = summarizeClientTaskItems(effective);
 
   function report(taskId: string) {
-    if (pendingId) return;
+    if (pendingId || isPlatformAdmin) return;
     setPendingId(taskId);
     startTransition(async () => {
       const result = await reportClientTaskAction({ organisationId, taskId });
@@ -102,6 +107,12 @@ export function ClientTasksCard({
         {summary ? <p className={cn("text-sm", amberText)}>{summary}</p> : null}
       </div>
 
+      {isPlatformAdmin ? (
+        <p className="w-fit max-w-full rounded-[8px] border border-dashed border-[#B36B00] bg-white px-2 py-1 text-xs font-medium text-[#7A4600]">
+          Admin-Vorschau: Nur der Kunde kann melden – bestätigen Sie oben im Admin-Kasten.
+        </p>
+      ) : null}
+
       <ol className="grid gap-3">
         {entries.map((entry) => (
           <TaskRow
@@ -109,6 +120,7 @@ export function ClientTasksCard({
             entry={entry}
             pending={pendingId === entry.id}
             disabled={pendingId !== null}
+            canReport={!isPlatformAdmin}
             onReport={() => report(entry.id)}
           />
         ))}
@@ -127,11 +139,14 @@ function TaskRow({
   entry,
   pending,
   disabled,
+  canReport,
   onReport,
 }: {
   entry: ClientTaskListEntry;
   pending: boolean;
   disabled: boolean;
+  /** False in the admin preview: no "Als erledigt melden", no report-type target button. */
+  canReport: boolean;
   onReport: () => void;
 }) {
   if (entry.status === "reported") {
@@ -208,7 +223,7 @@ function TaskRow({
               </Link>
             )
           ) : null}
-          {target?.type === "report" ? (
+          {!canReport ? null : target?.type === "report" ? (
             <button type="button" className={targetClass} disabled={disabled} onClick={onReport}>
               {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Icon className="size-4" aria-hidden />}
               {entry.ctaLabel}

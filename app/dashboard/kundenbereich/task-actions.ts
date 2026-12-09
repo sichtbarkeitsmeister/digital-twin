@@ -10,19 +10,26 @@ import { z } from "zod";
 import { requireClientPortalAccess } from "@/lib/dt/client-portal/access";
 import { CLIENT_PORTAL_PATH } from "@/lib/dt/client-portal/tabs";
 import {
-  CLIENT_TASK_SELECT,
+  addTemplatesResultMessage,
   CLIENT_TASKS_TABLE,
   clientTaskErrorMessage,
-  clientTaskFromRow,
   clientTaskInputSchema,
+  clientTaskReopenPatch,
   clientTaskRowFromInput,
   clientTaskRowFromTemplate,
+  isMissingReopenedAtColumn,
   moveClientTask,
   nextClientTaskPosition,
   reopenNoteSchema,
+  splitTemplatesToAdd,
   type ClientTaskInput,
 } from "@/lib/dt/client-portal/tasks";
-import { loadClientTaskTemplates, reportClientTask } from "@/lib/dt/client-portal/tasks-store";
+import {
+  CLIENT_TASK_ADMIN_REPORT_MESSAGE,
+  loadClientTasks,
+  loadClientTaskTemplates,
+  reportClientTask,
+} from "@/lib/dt/client-portal/tasks-store";
 import { requireAuthUser } from "@/lib/dt/db";
 import { isPlatformAdmin } from "@/lib/dt/org-access";
 
@@ -53,6 +60,8 @@ export async function reportClientTaskAction(input: {
 
   const access = await requireClientPortalAccess(auth.supabase, auth.userId, organisationId.data);
   if (!access.ok) return { ok: false, message: access.message };
+  // Admins only preview the Kundenbereich; reporting would mail the project lead.
+  if (access.isPlatformAdmin) return { ok: false, message: CLIENT_TASK_ADMIN_REPORT_MESSAGE };
 
   const result = await reportClientTask(auth.supabase, {
     userId: auth.userId,
@@ -91,12 +100,9 @@ async function requireAdmin(organisationIdRaw: string) {
 type AdminGate = Extract<Awaited<ReturnType<typeof requireAdmin>>, { ok: true }>;
 
 async function loadOrgTasks(gate: AdminGate) {
-  const { data, error } = await gate.supabase
-    .from(CLIENT_TASKS_TABLE)
-    .select(CLIENT_TASK_SELECT)
-    .eq("organisation_id", gate.organisationId);
-  if (error) return { ok: false as const, message: clientTaskErrorMessage(error) };
-  return { ok: true as const, tasks: (data ?? []).map((row) => clientTaskFromRow(row as Record<string, unknown>)) };
+  const { tasks, error } = await loadClientTasks(gate.supabase, gate.organisationId);
+  if (error) return { ok: false as const, message: error.message };
+  return { ok: true as const, tasks };
 }
 
 /** Updates one task of this organisation; fails when it does not exist (any more). */
@@ -105,7 +111,7 @@ async function updateTask(
   taskIdRaw: string,
   patch: Record<string, unknown>,
   options?: { onlyStatus?: readonly string[] },
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<{ ok: true } | { ok: false; message: string; error?: { code?: string; message: string } }> {
   const taskId = uuid.safeParse(taskIdRaw);
   if (!taskId.success) return { ok: false, message: "Ungültige Aufgabe." };
   let query = gate.supabase
@@ -115,7 +121,7 @@ async function updateTask(
     .eq("organisation_id", gate.organisationId);
   if (options?.onlyStatus) query = query.in("status", [...options.onlyStatus]);
   const { data, error } = await query.select("id");
-  if (error) return { ok: false, message: clientTaskErrorMessage(error) };
+  if (error) return { ok: false, message: clientTaskErrorMessage(error), error };
   if (!data || data.length === 0) {
     return { ok: false, message: "Die Aufgabe wurde inzwischen geändert oder gelöscht. Bitte neu laden." };
   }
@@ -143,8 +149,12 @@ export async function addClientTasksFromTemplatesAction(input: {
   const chosen = templates.templates.filter((template) => wanted.has(template.key));
   if (chosen.length === 0) return { ok: false, message: "Die gewählten Aufgaben gibt es nicht mehr." };
 
+  // Not twice: keys the organisation already has open or reported are skipped.
+  const { add, skipped } = splitTemplatesToAdd(chosen, existing.tasks);
+  if (add.length === 0) return { ok: false, message: addTemplatesResultMessage(0, skipped) };
+
   const start = nextClientTaskPosition(existing.tasks);
-  const rows = chosen.map((template, index) =>
+  const rows = add.map((template, index) =>
     clientTaskRowFromTemplate(template, {
       organisationId: gate.organisationId,
       position: start + index,
@@ -153,7 +163,7 @@ export async function addClientTasksFromTemplatesAction(input: {
   );
   const { error } = await gate.supabase.from(CLIENT_TASKS_TABLE).insert(rows);
   if (error) return { ok: false, message: clientTaskErrorMessage(error) };
-  return done(chosen.length === 1 ? "1 Aufgabe hinzugefügt." : `${chosen.length} Aufgaben hinzugefügt.`);
+  return done(addTemplatesResultMessage(add.length, skipped));
 }
 
 /** "Eigene Aufgabe". */
@@ -268,19 +278,12 @@ export async function reopenClientTaskAction(input: {
   const note = reopenNoteSchema.safeParse(input.note);
   if (!note.success) return { ok: false, message: note.error.issues[0]?.message ?? "Ungültiger Hinweis." };
 
-  const result = await updateTask(
-    gate,
-    input.taskId,
-    {
-      status: "open",
-      reopen_note: note.data,
-      reported_at: null,
-      reported_by: null,
-      closed_at: null,
-      closed_by: null,
-    },
-    { onlyStatus: ["reported", "done"] },
-  );
-  if (!result.ok) return result;
+  const onlyStatus = { onlyStatus: ["reported", "done"] } as const;
+  let result = await updateTask(gate, input.taskId, clientTaskReopenPatch(note.data), onlyStatus);
+  if (!result.ok && isMissingReopenedAtColumn(result.error ?? null)) {
+    // Second migration not run yet: reopen anyway; the age then still counts from creation.
+    result = await updateTask(gate, input.taskId, clientTaskReopenPatch(note.data, { withReopenedAt: false }), onlyStatus);
+  }
+  if (!result.ok) return { ok: false, message: result.message };
   return done("Wieder geöffnet. Der Kunde sieht Ihren Hinweis.");
 }
