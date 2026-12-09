@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 
 import { cn } from "@/components/dt/cn";
+import { isClientPortalPath } from "@/lib/dt/client-portal/tabs";
 import { isSeoWorkspacePath } from "@/lib/dt/seo/dashboard-path";
 
 export function isDashboardChatFocusPath(pathname: string): boolean {
@@ -17,6 +18,8 @@ export function DashboardMainArea({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const chatFocus = isDashboardChatFocusPath(pathname);
   const reportDetail = isSeoReportDetailPath(pathname);
+  // The Kundenbereich brings its own light surface, so no wrapper card.
+  const ownSurface = reportDetail || isClientPortalPath(pathname);
 
   return (
     <div
@@ -32,7 +35,7 @@ export function DashboardMainArea({ children }: { children: React.ReactNode }) {
         className={cn(
           chatFocus
             ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-            : reportDetail
+            : ownSurface
               ? "min-w-0"
               : // Phones: no wrapper card — pages bring their own cards and need the width.
                 "sm:rounded-dt sm:border sm:border-sbkm-navy/10 sm:bg-white/55 sm:p-6 sm:shadow-dt sm:backdrop-blur-[32px] sm:backdrop-saturate-[180%] sm:dark:border-white/10 sm:dark:bg-white/[0.06]",

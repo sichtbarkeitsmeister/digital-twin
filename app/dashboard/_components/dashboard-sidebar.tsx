@@ -13,6 +13,7 @@ import {
   FolderUp,
   Inbox,
   Landmark,
+  LayoutDashboard,
   PenLine,
   Target,
   Shield,
@@ -81,6 +82,7 @@ function NavLink({ item }: { item: NavItem }) {
 
 export function DashboardSidebar({
   isPlatformAdmin,
+  canViewClientPortal,
   canManageDtAgents,
   canViewDtUsage,
   pendingSurveyQuestionsCount,
@@ -88,6 +90,8 @@ export function DashboardSidebar({
   pendingCompanyProfileEditsCount,
 }: {
   isPlatformAdmin: boolean;
+  /** Same rule as the page: platform admins, or members of an org with an enabled Kundenbereich. */
+  canViewClientPortal: boolean;
   canManageDtAgents: boolean;
   canViewDtUsage: boolean;
   pendingSurveyQuestionsCount: number;
@@ -95,6 +99,16 @@ export function DashboardSidebar({
   pendingCompanyProfileEditsCount: number;
 }) {
   const mainItems: NavItem[] = [
+    ...(canViewClientPortal
+      ? [
+          {
+            label: "Kundenbereich",
+            href: "/dashboard/kundenbereich",
+            icon: LayoutDashboard,
+            match: (pathname: string) => pathname.startsWith("/dashboard/kundenbereich"),
+          },
+        ]
+      : []),
     { label: "Posteingang", href: "/dashboard/inbox", icon: Inbox },
     {
       label: "Onboarding",

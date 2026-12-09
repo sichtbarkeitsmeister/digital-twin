@@ -18,6 +18,7 @@ import { OrganisationDocumentTitle } from "@/components/shared/organisation-docu
 export function DashboardShell({
   children,
   isPlatformAdmin,
+  canViewClientPortal,
   canManageDtAgents,
   canViewDtUsage,
   pendingSurveyQuestionsCount,
@@ -26,6 +27,7 @@ export function DashboardShell({
 }: {
   children: React.ReactNode;
   isPlatformAdmin: boolean;
+  canViewClientPortal?: boolean;
   canManageDtAgents?: boolean;
   canViewDtUsage?: boolean;
   pendingSurveyQuestionsCount?: number;
@@ -36,6 +38,7 @@ export function DashboardShell({
   const sidebar = (
     <DashboardSidebar
       isPlatformAdmin={isPlatformAdmin}
+      canViewClientPortal={canViewClientPortal ?? isPlatformAdmin}
       canManageDtAgents={canManageDtAgents ?? false}
       canViewDtUsage={canViewDtUsage ?? false}
       pendingSurveyQuestionsCount={pendingSurveyQuestionsCount ?? 0}
