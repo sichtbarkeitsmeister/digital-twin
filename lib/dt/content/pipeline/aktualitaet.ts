@@ -41,9 +41,11 @@ import {
   type ContentStepSpec,
   type TextOutput,
   KEPT_PASSAGES_KEEP_RULE,
+  TRUST_ELEMENTS_RULE,
   keptPassagesBlock,
   keptPassagesRules,
 } from "@/lib/dt/content/pipeline/prompts";
+import { TRUST_ELEMENTS_BLOCK_ID } from "@/lib/dt/content/trust-elements";
 import { CONTENT_STEP_ANALYSE } from "@/lib/dt/content/pipeline/steps";
 import { blocksToPromptText, escapeHtml, normalizeBlocks, type ContentTextBlock } from "@/lib/dt/content/render";
 import type {
@@ -116,7 +118,7 @@ export const AKTUALITAET_RULES = `Feste Regeln der Aktualitätsprüfung:
 - Als Quelle zählen nur URLs, die die Websuche oder der Web-Abruf in diesem Schritt geliefert hat. Bevorzugt: Gesetzestexte, Behörden und Ministerien, Kammern und Verbände, Normungsstellen, Hersteller. Foren, unbekannte Blogs, Vergleichs- und Ratgeberportale ohne Impressum und KI-generierte Seiten zählen nicht. Eine Änderung ohne gültige Quelle wird verworfen.
 - Kleinste mögliche Änderung: eine Zahl, ein Datum, ein Name, ein Halbsatz. Ist ein ganzer Abschnitt überholt, meldest du ihn als veraltet; er geht dann einmal an GEO zurück.
 - Nur Abschnitte, die eine Änderung nennt, dürfen sich ändern; jeder andere Abschnitt bleibt wörtlich, wie er ist.
-- Unverändert bleiben: die H1, der Abschnitt „hero“ mit seinem Platzhalter, Frage-Überschriften (bleiben Fragen), Haupt- und Nebenkeywords, [BITTE PRÜFEN: …], [QUELLE BITTE ERGÄNZEN], [LINK: …], [DATUM] und die ids der Abschnitte.
+- Unverändert bleiben: die H1, der Abschnitt „hero“ mit seinem Platzhalter, Frage-Überschriften (bleiben Fragen), Haupt- und Nebenkeywords, [BITTE PRÜFEN: …], [QUELLE BITTE ERGÄNZEN], [LINK: …], [DATUM], der Abschnitt „vertrauenselemente“ mit [VERTRAUENSELEMENTE] und die ids der Abschnitte.
 - Quellen stehen nie im Seitentext: keine URL, kein Link, keine Quellenangabe im Text. Die Quelle gehört nur in source_url.
 - Suchanfragen enthalten nie den Firmennamen, Namen von Personen oder andere Angaben aus Anbieterfakten, Avatar oder Anmerkungen; gesucht wird nur nach dem öffentlichen Sachverhalt.`;
 
@@ -132,6 +134,7 @@ function todayText(now: Date): string {
 export function aktualitaetSystemPrompt(context: ContentPipelineContext, options: { keptPassages?: boolean } = {}): string {
   return stepSystem(stepInstruction(context, "aktualitaet"), context.settings, [
     AKTUALITAET_RULES,
+    TRUST_ELEMENTS_RULE,
     DT_WEB_RESEARCH_INSTRUCTIONS,
     ...(options.keptPassages ? keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE) : []),
     ...clientWishesRules(context),
@@ -508,8 +511,8 @@ function cleanQuote(text: string): string {
 }
 
 const URL_IN_TEXT_RE = /https?:\/\/|www\.[a-z0-9-]+\./i;
-/** Markers that must survive any change: placeholders, link markers, the date line, the hero placeholder. */
-const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO)[^\]]*\]/giu;
+/** Markers that must survive any change: placeholders, link markers, the date line, the hero placeholder, the trust bar. */
+const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO|VERTRAUENSELEMENTE)[^\]]*\]/giu;
 
 function markersOf(block: Pick<ContentTextBlock, "heading" | "html">): string {
   return [...blockText(block).matchAll(MARKER_RE)]
@@ -581,7 +584,7 @@ function pageKeywords(context: ContentPipelineContext): string[] {
 
 /** Why a changed block breaks the fixed rules, or null. */
 function brokenRule(before: ContentTextBlock, after: ContentTextBlock, keywords: readonly string[]): string | null {
-  if (markersOf(before) !== markersOf(after)) return "Ein Platzhalter oder Marker ([BITTE PRÜFEN: …], [LINK: …], [DATUM] …) wäre verloren gegangen oder verändert worden.";
+  if (markersOf(before) !== markersOf(after)) return "Ein Platzhalter oder Marker ([BITTE PRÜFEN: …], [LINK: …], [DATUM], [VERTRAUENSELEMENTE] …) wäre verloren gegangen oder verändert worden.";
   const heading = before.heading?.trim() ?? "";
   if (heading.endsWith("?") && (after.heading?.trim() ?? "") !== heading) return "Eine Frage-Überschrift bleibt unverändert.";
   const was = blockText(before).toLowerCase();
@@ -743,7 +746,7 @@ export function normalizeAktualitaetOutput(
     const key = normalizeSourceUrl(url);
     return key ? (allowed.get(key) ?? null) : null;
   };
-  const protectedIds = new Set<string>([CONTENT_HERO_BLOCK_ID, ...input.filter((b, i) => i === 0 || b.level === 1).map((b) => b.id)]);
+  const protectedIds = new Set<string>([CONTENT_HERO_BLOCK_ID, TRUST_ELEMENTS_BLOCK_ID, ...input.filter((b, i) => i === 0 || b.level === 1).map((b) => b.id)]);
   const keywords = pageKeywords(context);
   const facts = customerFactContext(context);
   const findings: ContentFinding[] = [];
@@ -784,7 +787,7 @@ export function normalizeAktualitaetOutput(
       continue;
     }
     if (block && protectedIds.has(block.id)) {
-      findings.push(rejectedChange(change, "geschuetzt", findingBlock, "Die H1 und der Abschnitt „hero“ ändert dieser Schritt nicht"));
+      findings.push(rejectedChange(change, "geschuetzt", findingBlock, "Die H1, den Abschnitt „hero“ und die Leiste der Vertrauenselemente ändert dieser Schritt nicht"));
       continue;
     }
     if (URL_IN_TEXT_RE.test(change.new_text)) {

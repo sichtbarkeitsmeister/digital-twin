@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { blockRoleLabelCss } from "@/lib/dt/content/block-roles";
+import {
+  TRUST_ELEMENTS_BLOCK_ID,
+  TRUST_ELEMENTS_PREVIEW_CSS,
+  previewTrustElementsHtml,
+  type TrustElementsView,
+} from "@/lib/dt/content/trust-elements";
 import { markKundePrueftHtml } from "@/lib/dt/content/pipeline/kunde-prueft";
 
 const SAFE_BLOCK_ID = /^[a-z0-9_-]+$/i;
@@ -79,6 +85,8 @@ function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headi
     [data-block-id]:hover{background:rgba(94,234,176,.07);border-left-color:rgba(94,234,176,.55)}
     [data-block-id]:focus{outline:none;background:rgba(94,234,176,.10);border-left-color:#34d399}
     [data-block-id][contenteditable="false"]{opacity:.6;cursor:progress}
+    [data-block-id="${TRUST_ELEMENTS_BLOCK_ID}"]{cursor:default}
+    [data-block-id="${TRUST_ELEMENTS_BLOCK_ID}"]:hover{background:none;border-left-color:transparent}
   `
     : "";
   const css = `
@@ -90,6 +98,7 @@ function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headi
     h4{font-size:14px;font-weight:600;margin:16px 0 4px}
     ${levels}
     ${roles}
+    ${TRUST_ELEMENTS_PREVIEW_CSS}
     p{margin:0 0 12px}
     ul,ol{margin:0 0 12px;padding-left:22px}
     li{margin:4px 0}
@@ -117,6 +126,11 @@ export function DtContentTextFrame(props: {
   showHeadingLevels?: boolean;
   /** The Abschnitt's role („Pain Points“, „Ablauf“ …) next to its heading (the Texte page window); display only. */
   showBlockRoles?: boolean;
+  /**
+   * The trust bar `[VERTRAUENSELEMENTE]`: on the Startseite the organisation's bullets, elsewhere a
+   * grey box (trust-elements.ts). Display only: the bar is never editable here.
+   */
+  trustElements?: TrustElementsView;
   /** Questions the customer is checking: their placeholders show as a bold, marked „[KUNDE PRÜFT: …]“. */
   kundePrueft?: readonly string[];
   /** Click into the text to change it. */
@@ -130,14 +144,20 @@ export function DtContentTextFrame(props: {
   const editable = Boolean(props.editable && props.onEditBlock);
   const onEditRef = useRef(props.onEditBlock);
   onEditRef.current = props.onEditBlock;
+  const trustPageType = props.trustElements?.pageType ?? null;
+  const trustKey = props.trustElements ? (props.trustElements.items ?? []).join("\n") : null;
   const srcDoc = useMemo(
     () =>
       buildSrcDoc(
-        markKundePrueftHtml(props.html, pendingKey ? pendingKey.split("\n") : [], { className: "kunde-prueft" }),
+        markKundePrueftHtml(
+          trustKey == null ? props.html : previewTrustElementsHtml(props.html, { pageType: trustPageType, items: trustKey ? trustKey.split("\n") : [] }),
+          pendingKey ? pendingKey.split("\n") : [],
+          { className: "kunde-prueft" },
+        ),
         highlightKey ? highlightKey.split("|") : [],
         { headingLevels: Boolean(props.showHeadingLevels), blockRoles: Boolean(props.showBlockRoles), editable },
       ),
-    [props.html, highlightKey, props.showHeadingLevels, props.showBlockRoles, pendingKey, editable],
+    [props.html, highlightKey, props.showHeadingLevels, props.showBlockRoles, pendingKey, editable, trustKey, trustPageType],
   );
 
   const measure = useCallback(() => {
@@ -151,6 +171,8 @@ export function DtContentTextFrame(props: {
     (doc: Document) => {
       const sections = Array.from(doc.querySelectorAll<HTMLElement>("section[data-block-id]"));
       for (const section of sections) {
+        // The trust bar is the code's (its bullets come from the settings): never typed into.
+        if (section.getAttribute("data-block-id") === TRUST_ELEMENTS_BLOCK_ID) continue;
         section.contentEditable = "true";
         section.spellcheck = true;
       }

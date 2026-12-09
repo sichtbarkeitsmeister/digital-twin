@@ -1211,7 +1211,8 @@ async function pipelineTests() {
     const saved = db.rows("dt_content_pages")[0]!;
     assert.deepEqual(
       parseBlocksFromHtml(String(saved.html)).map((b) => [b.heading, b.level]),
-      [["Implantate in Krefeld", 1], [CONTENT_HERO_PLACEHOLDER, 2], ["Ablauf", 2], ["Kosten", 3]],
+      // The trust bar right after the hero (test-content-trust-elements).
+      [["Implantate in Krefeld", 1], [CONTENT_HERO_PLACEHOLDER, 2], [null, 2], ["Ablauf", 2], ["Kosten", 3]],
       "H1, the empty hero, the sections of the Word file",
     );
     assert.deepEqual([saved.title, saved.meta_description, saved.step], ["Implantate | Praxis", "Feste Zähne.", CONTENT_STEP_SEO]);
@@ -1221,12 +1222,12 @@ async function pipelineTests() {
     assert.equal(contentStepStatusLabel(seo.status, { liveText: seo.live_text, uploadText: seo.upload_text }), "Übersprungen – Text der Word-Datei übernommen");
     assert.equal(review.briefing.source, "upload");
   }
-  // Hormozi off too: no hero is added.
+  // Hormozi off too: no hero is added (the trust bar follows the H1).
   {
     const page = pageRow({ skip_steps: ["seo", "hormozi"] });
     const db = new FakeDb({ dt_content_pages: [page as unknown as FakeRow], dt_content_text_uploads: [linked], dt_content_steps: [] });
     await skipContentStep(db.service, page, [], CONTENT_STEP_SEO, { fetchImpl: noFetch as never });
-    assert.deepEqual(parseBlocksFromHtml(String(db.rows("dt_content_pages")[0]!.html)).map((b) => b.heading), ["Implantate in Krefeld", "Ablauf", "Kosten"]);
+    assert.deepEqual(parseBlocksFromHtml(String(db.rows("dt_content_pages")[0]!.html)).map((b) => b.heading), ["Implantate in Krefeld", null, "Ablauf", "Kosten"]);
   }
   // The same error rules: no usable text is an error, never an empty page; nothing is written.
   {

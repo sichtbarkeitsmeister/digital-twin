@@ -54,7 +54,7 @@ export function requestFindings(request: ContentRevisionRequest): Array<Pick<Con
 
 export const REVISE_RULES = `Du überarbeitest genau einen Abschnitt eines fertigen Webseitentexts nach dem Auftrag der Redaktion.
 - Gib nur diesen einen Abschnitt zurück: dieselbe id, dieselbe Ebene (level).
-- Ändere nur, was der Auftrag verlangt. Alles andere im Abschnitt bleibt wörtlich, auch Platzhalter und Marker ([BITTE PRÜFEN: …], [LINK: …], [DATUM], [FOTO: …]), außer der Auftrag löst einen Platzhalter ausdrücklich auf.
+- Ändere nur, was der Auftrag verlangt. Alles andere im Abschnitt bleibt wörtlich, auch Platzhalter und Marker ([BITTE PRÜFEN: …], [LINK: …], [DATUM], [FOTO: …], [VERTRAUENSELEMENTE]), außer der Auftrag löst einen Platzhalter ausdrücklich auf.
 - Überschrift und Text darfst du ändern, wenn der Auftrag es verlangt. Die Regeln des Text-Prompts und der Seitentyp-Vorlage für diesen Abschnitt gelten weiter (z. B. Länge einer Hero-Überschrift).
 - Eine „Angabe der Redaktion“ ist ein bestätigter Fakt: Zahlen, Namen, Preise, Fristen und Orte übernimmst du genau so, wie sie dort stehen. Du formulierst nur den Satz so, dass er grammatisch und im Ton passt. Lautet sie „KUNDE PRÜFT“ (auch sinngemäß), setzt du an der passenden Stelle den genannten Platzhalter und nie diese Worte.
 - Keine neue Aussage über den Anbieter (was er tut, verlangt, anbietet, ankauft, akzeptiert), die nicht in den Anbieterfakten, dem Faktenauszug, den Antworten des Kunden, den Kontaktdaten, den Anmerkungen oder dem Auftrag steht. Auch keine Ausnahme, Bedingung oder Alternative, die dort nicht steht. Allgemeines Fachwissen ersetzt keine Angabe über den Anbieter.
@@ -136,7 +136,7 @@ export function revisionPrompt(context: ContentPipelineContext, target: ContentT
 /** The only reason of a revision that came back as it went in: the Abschnitt may need no change. */
 export const REVISION_UNCHANGED_REASON = "Die KI hat nichts geändert.";
 
-const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO)[^\]]*\]/giu;
+const MARKER_RE = /\[\s*(?:BITTE\s+PR(?:Ü|UE)FEN|QUELLE\s+BITTE|PREIS\s+BITTE|LINK\s*:|DATUM|FOTO\s*:|HERO|VERTRAUENSELEMENTE)[^\]]*\]/giu;
 
 function plain(block: Pick<ContentTextBlock, "heading" | "html">): string {
   return `${block.heading ?? ""}\n${htmlToPlainText(block.html)}`.replace(/[ \t]+/g, " ");

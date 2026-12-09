@@ -666,6 +666,12 @@ export type ContentContactActionResult = ContentContactResult & {
 /** `PUT /api/dt/content/wishes`: „Kundenwünsche“ of the organisation, one per line. */
 export type ContentWishesResult = { client_wishes: string; count: number };
 
+/**
+ * „Vertrauenselemente“ of the organisation (trust-elements.ts). `available` is false while the
+ * database has no column for them (migration 20261209); `message` then names the file to run.
+ */
+export type ContentTrustElementsResult = { available: boolean; items: string[]; message: string | null };
+
 /** One question of „Fragen zum Unternehmen“ as the browser sees it. */
 export type ContentOrgQuestionView = {
   id: string;

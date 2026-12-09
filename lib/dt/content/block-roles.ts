@@ -59,7 +59,7 @@ export const CONTENT_BLOCK_ROLE_MEANINGS: Record<ContentBlockRole, string> = {
   leistung: "eine Leistung oder ein Angebot mit seinem Nutzen",
   beweis: "Praxisfall, Referenz, Beispiel aus der Arbeit des Anbieters",
   bewertungen: "Kundenstimmen und Bewertungen",
-  vertrauenselemente: "Leiste mit Vertrauenselementen (Festpreis, Jahre, Bewertungen, Zertifikate)",
+  vertrauenselemente: "nur die Leiste [VERTRAUENSELEMENTE] direkt nach dem Hero; die setzt der Code, vergib diese Rolle nie selbst",
   frage: "Abschnitt mit einer Frage als Überschrift (FAQ, Frage-Überschrift)",
   kontakt_cta: "Kontakt und Handlungsaufforderung",
   sonstiges: "alles andere",

@@ -67,8 +67,10 @@ import type {
   ContentPageRunThroughResult,
   ContentReview,
   ContentStep,
+  ContentTrustElementsResult,
 } from "@/lib/dt/content/types";
 import { contentKeywordOriginLabel } from "@/lib/dt/content/types";
+import { isTrustElementsBlock } from "@/lib/dt/content/trust-elements";
 
 const textareaClass =
   "min-h-[120px] w-full resize-y rounded-dt border border-sbkm-navy/15 bg-white/80 px-3 py-2.5 text-sm leading-relaxed text-sbkm-navy shadow-[0_1px_2px_rgba(0,0,0,0.04)] outline-none transition duration-150 placeholder:text-sbkm-ink-500 focus-visible:border-sbkm-mint/40 focus-visible:ring-2 focus-visible:ring-sbkm-mint/30 disabled:opacity-50 dark:border-white/15 dark:bg-white/10 dark:text-white dark:placeholder:text-white/40";
@@ -224,6 +226,8 @@ export function DtContentPageDrawer(props: {
   const [pageWishes, setPageWishes] = useState<string | null>(null);
   /** Hauptkeyword and Nebenkeywords (one per line) as typed; null while they equal the stored ones. */
   const [keywordDraft, setKeywordDraft] = useState<{ main: string; secondary: string } | null>(null);
+  /** The organisation's Vertrauenselemente for the trust bar in the text (Startseite: the list); empty until loaded. */
+  const [trustItems, setTrustItems] = useState<string[]>([]);
   /** „Vollbild“: the window over the whole screen instead of the wide panel; remembered in this browser. */
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
@@ -291,6 +295,18 @@ export function DtContentPageDrawer(props: {
     setKeywordDraft(null);
     void loadReview();
   }, [open, page, loadReview]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void contentApi<ContentTrustElementsResult>(`/api/dt/content/trust-elements?${contentQuery(organisationId)}`).then((res) => {
+      // Not loadable (or no column yet): the bar shows without bullets, the text is unaffected.
+      if (!cancelled) setTrustItems(res.ok ? res.data.items : []);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, organisationId]);
 
   useEffect(() => {
     if (!jobId || !open) return;
@@ -362,7 +378,8 @@ export function DtContentPageDrawer(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, goPrev, goNext]);
 
-  const blocks = useMemo(() => extractContentBlocks(review?.html ?? ""), [review?.html]);
+  // The trust bar is the code's: never offered to change or to have revised.
+  const blocks = useMemo(() => extractContentBlocks(review?.html ?? "").filter((b) => !isTrustElementsBlock(b)), [review?.html]);
   /** The text can be changed by clicking into it: it exists, no job is writing it, the page is not released. */
   const reviewState = review?.public.state;
   const textEditable =
@@ -1155,6 +1172,7 @@ export function DtContentPageDrawer(props: {
                           highlightBlockIds={highlightIds}
                           showHeadingLevels
                           showBlockRoles
+                          trustElements={{ pageType: review.briefing.page_type, items: trustItems }}
                           kundePrueft={review.kunde_prueft}
                           editable={textEditable}
                           onEditBlock={saveTextEdit}

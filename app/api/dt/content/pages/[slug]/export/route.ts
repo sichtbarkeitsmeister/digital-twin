@@ -1,7 +1,10 @@
 import { contentExportFile, contentExportResponse, isContentExportFormat } from "@/lib/dt/content/export";
 import { contentError, gateContentRoute, isValidContentSlug } from "@/lib/dt/content/route-helpers";
 import { kundePrueftQuestionsInNotes, markKundePrueftHtml } from "@/lib/dt/content/pipeline/kunde-prueft";
+import { effectiveContentPageType } from "@/lib/dt/content/page-types";
 import { loadContentPage } from "@/lib/dt/content/store";
+import { exportTrustElementsHtml, hasTrustElementsMarker } from "@/lib/dt/content/trust-elements";
+import { loadTrustElementItems } from "@/lib/dt/content/trust-elements-store";
 
 export async function GET(req: Request, context: { params: Promise<{ slug: string }> }) {
   const { slug } = await context.params;
@@ -26,7 +29,10 @@ export async function GET(req: Request, context: { params: Promise<{ slug: strin
 
   // Placeholders the customer is checking leave the tool as a bold „[KUNDE PRÜFT: …]“ in every format.
   const pending = kundePrueftQuestionsInNotes(page.notes);
-  const html = markKundePrueftHtml(page.html, pending);
+  // The Startseite's trust bar leaves as the organisation's bullets; every other page keeps the marker.
+  const pageType = effectiveContentPageType(page);
+  const items = pageType === "startseite" && hasTrustElementsMarker(page.html) ? await loadTrustElementItems(gate.service, gate.organisationId) : [];
+  const html = markKundePrueftHtml(exportTrustElementsHtml(page.html, { pageType, items }), pending);
   const marked = html !== page.html;
 
   return contentExportResponse(

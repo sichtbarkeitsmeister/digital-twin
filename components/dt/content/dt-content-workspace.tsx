@@ -24,6 +24,7 @@ import {
 } from "@/components/dt/content/dt-content-pages-table";
 import { DtContentReadinessCard } from "@/components/dt/content/dt-content-readiness-card";
 import { DtContentSettingsCard } from "@/components/dt/content/dt-content-settings-card";
+import { DtContentTrustElementsCard } from "@/components/dt/content/dt-content-trust-elements-card";
 import { DtContentTypePromptsCard } from "@/components/dt/content/dt-content-type-prompts-card";
 import { DtContentWishesCard } from "@/components/dt/content/dt-content-wishes-card";
 import { DtTexterPromptCard } from "@/components/dt/content/dt-texter-prompt-card";
@@ -606,6 +607,7 @@ export function DtContentWorkspace(props: {
         }}
       />
       <DtContentContactCard organisationId={organisationId} refreshKey={contactRefresh} />
+      <DtContentTrustElementsCard organisationId={organisationId} settingsConfirmed={Boolean(settings)} />
       <DtContentOrgQuestionsCard organisationId={organisationId} refreshKey={orgQuestionsRefresh} />
 
       <section className={cn(cardClass, "grid gap-4 p-4 sm:p-5")} aria-label="Texte erstellen">
