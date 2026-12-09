@@ -48,6 +48,7 @@ import {
 import { PAGE_FACTS_BLOCKED_CODE, pageFactsMissingReason } from "@/lib/dt/content/pipeline/page-facts-model";
 import type { ExistingInventoryDecision } from "@/lib/dt/content/pipeline/existing-inventory";
 import { CONTENT_STEP_AKTUALITAET, CONTENT_STEP_COUNT } from "@/lib/dt/content/pipeline/steps";
+import { CONTENT_STEP_PROMPT_FIXED_HINT, contentStepPromptLinks } from "@/lib/dt/content/step-prompt-links";
 import {
   CONTENT_APPROVE_OPEN_ITEMS_CONFIRM,
   approveNeedsConfirm,
@@ -88,6 +89,39 @@ const pagerButtonClass =
 
 const findingButtonClass =
   "rounded-pill border border-sbkm-navy/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-sbkm-navy transition-colors hover:border-sbkm-navy/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sbkm-mint/45 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06] dark:text-white";
+
+/**
+ * Under each step of „Details“: where its prompt is edited („Prompt öffnen“ → Globale Prompts,
+ * at SEO also the Textvorlage of the page type and the Text-Prompt), or that it has none.
+ * Opens in a new tab so the page window stays open; the URL carries the card as hash.
+ */
+function StepPromptLinks(props: { stepKey: string; pageType: ContentPageType | null; organisationId: string }) {
+  const { links, fixedInCode } = contentStepPromptLinks(props.stepKey, {
+    pageType: props.pageType,
+    organisationId: props.organisationId,
+  });
+  if (fixedInCode) {
+    return <span className="text-[11px] text-sbkm-ink-500 dark:text-white/45">{CONTENT_STEP_PROMPT_FIXED_HINT}</span>;
+  }
+  return (
+    <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
+      {links.map((link) => (
+        <a
+          key={link.kind}
+          href={link.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={link.title}
+          className="inline-flex items-center gap-1 rounded font-semibold text-sbkm-navy underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sbkm-mint/45 dark:text-sbkm-mint"
+        >
+          {link.label}
+          <ExternalLink className="size-3 shrink-0" aria-hidden />
+          <span className="sr-only">(öffnet in neuem Tab)</span>
+        </a>
+      ))}
+    </span>
+  );
+}
 
 function severityClass(severity: string): string {
   switch (severity) {
@@ -1348,6 +1382,7 @@ export function DtContentPageDrawer(props: {
                                     {s.error}
                                   </span>
                                 ) : null}
+                                <StepPromptLinks stepKey={s.key} pageType={review.briefing.page_type} organisationId={organisationId} />
                               </span>
                             </span>
                             <span className="flex shrink-0 items-center gap-3 text-xs">
