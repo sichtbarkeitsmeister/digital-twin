@@ -1058,7 +1058,7 @@ assert.deepEqual(
 const seoOut = contentStepSpec(2, context()).normalize({ title: "T", meta_description: "M", blocks: [h1, body] }, context()) as TextOutput;
 assert.equal(seoOut.blocks[1]?.id, "hero", "a missing hero block is inserted");
 const seoPatch = stepPatchFor(contentStepDefinition(2)!, seoOut);
-assert.match(String(seoPatch.pagePatch.html), /data-block-id="hero"><h2>\[HERO – wird von Hormozi gefuellt\]<\/h2>/, "the new placeholder names the step, not its number");
+assert.match(String(seoPatch.pagePatch.html), /data-block-id="hero" data-block-role="hero"><h2>\[HERO – wird von Hormozi gefuellt\]<\/h2>/, "the new placeholder names the step, not its number");
 assert.doesNotMatch(CONTENT_HERO_PLACEHOLDER, /\d/);
 assert.equal(seoPatch.halted, false);
 

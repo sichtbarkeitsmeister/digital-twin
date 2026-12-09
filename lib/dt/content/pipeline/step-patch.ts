@@ -33,6 +33,7 @@ import type { AktualitaetOutput } from "@/lib/dt/content/pipeline/aktualitaet";
 import { contentGapQuestions, findContentGaps } from "@/lib/dt/content/pipeline/gaps";
 import { ContentLlmError } from "@/lib/dt/content/pipeline/llm";
 import { isKeepGuardFinding, withKeepGuardFindings } from "@/lib/dt/content/pipeline/keep-guard";
+import { isRoleGuardFinding, withRoleGuardFindings } from "@/lib/dt/content/pipeline/role-guard";
 import { isKeptFinding, type ContentQuestionStop } from "@/lib/dt/content/pipeline/question-stop";
 import {
   CONTENT_HERO_BLOCK_ID,
@@ -353,6 +354,12 @@ export type StepPatchCurrent = {
    * earlier ones; empty when everything is there. Absent on every other page and step.
    */
   keepGuardFindings?: readonly ContentFinding[];
+  /**
+   * A text step on a page type that needs Pain Points and Wunschergebnis (`role-guard.ts`): which
+   * of the two this text still lacks, as open points. They replace the guard's earlier ones; empty
+   * when both are there. Absent on Ratgeber, Über uns and every step that writes no text.
+   */
+  roleGuardFindings?: readonly ContentFinding[];
 };
 
 /**
@@ -385,8 +392,11 @@ export function stepPatchFor(
     case CONTENT_STEP_FAKTENCHECK: {
       const out = output as FaktencheckOutput;
       plan = collectQuestions(pagePatch, parseBlocksFromHtml(current.html), { step: def.step, modelQuestions: out.questions, current });
-      // A kept passage the SEO text lacks stays an open point; GEO's check decides anew.
-      pagePatch.findings = [...withOverflow(out.findings, plan), ...(current.findings ?? []).filter(isKeepGuardFinding)];
+      // A kept passage or a role the SEO text lacks stays an open point; GEO's check decides anew.
+      pagePatch.findings = [
+        ...withOverflow(out.findings, plan),
+        ...(current.findings ?? []).filter((f) => isKeepGuardFinding(f) || isRoleGuardFinding(f)),
+      ];
       // The only early stop: the page's main topic itself is in doubt.
       if (plan.grundlegend) {
         pagePatch.state = "braucht_sie";
@@ -470,6 +480,12 @@ export function stepPatchFor(
   if (def.writesText && current.keepGuardFindings && typeof pagePatch.html === "string") {
     const base = (pagePatch.findings as ContentFinding[] | undefined) ?? [...(current.findings ?? [])];
     const next = withKeepGuardFindings(base, current.keepGuardFindings);
+    if (pagePatch.findings !== undefined || next.length !== base.length || next.some((f, i) => f !== base[i])) pagePatch.findings = next;
+  }
+  // Likewise the role guard's: Pain Points and Wunschergebnis are checked on the latest text.
+  if (def.writesText && current.roleGuardFindings && typeof pagePatch.html === "string") {
+    const base = (pagePatch.findings as ContentFinding[] | undefined) ?? [...(current.findings ?? [])];
+    const next = withRoleGuardFindings(base, current.roleGuardFindings);
     if (pagePatch.findings !== undefined || next.length !== base.length || next.some((f, i) => f !== base[i])) pagePatch.findings = next;
   }
   // A text without an H1 is reported, never repaired by promoting another heading.

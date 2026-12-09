@@ -164,9 +164,12 @@ export function planRephraseChunks(blocks: readonly ContentTextBlock[], done: Re
   return chunks;
 }
 
-/** The chunk as the model receives it: the stored section HTML, headings included. */
+/**
+ * The chunk as the model receives it: the stored section HTML, headings included, without the
+ * roles (they are not Grok's to change; `mergeRewrittenBlocks` keeps every block's own).
+ */
 export function rephraseChunkHtml(chunk: readonly ContentTextBlock[]): string {
-  return renderBlocksHtml(chunk);
+  return renderBlocksHtml(chunk, { roles: false });
 }
 
 /** Room for the rewritten HTML of a chunk: generous, so a longer phrasing is never cut. */
@@ -176,7 +179,7 @@ export function rephraseChunkMaxTokens(chunk: readonly ContentTextBlock[]): numb
 }
 
 /**
- * The rephrased blocks over the previous ones: ids, headings, levels and order come from the
+ * The rephrased blocks over the previous ones: ids, headings, levels, roles and order come from the
  * previous text (a question heading stays a question, a dropped block comes back), only the
  * body HTML is taken from the answer. Blocks are matched by id, or by position when the
  * answer renamed them but kept the count.

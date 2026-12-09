@@ -97,7 +97,8 @@ const out = seo.normalize(answer, context()) as { blocks: ContentTextBlock[] };
 // --- 2. a block with a heading and empty html, through display, storage and every export -----------
 {
   const html = renderBlocksHtml(out.blocks);
-  assert.match(html, /^<section data-block-id="hero"><h1>Luxusuhren Ankauf Düsseldorf<\/h1><\/section>/);
+  // The SEO step gives every Abschnitt a role (test-content-block-roles); it is stored next to the id.
+  assert.match(html, /^<section data-block-id="hero" data-block-role="hero"><h1>Luxusuhren Ankauf Düsseldorf<\/h1><\/section>/);
   assert.deepEqual(parseBlocksFromHtml(html), out.blocks, "stored and read back whole");
   assert.match(htmlWithHeadingLevels(html), /<h1>\[H1\] Luxusuhren Ankauf Düsseldorf<\/h1>/, "page window");
   assert.equal(extractContentBlocks(html)[0]!.text, "Luxusuhren Ankauf Düsseldorf");
@@ -105,7 +106,7 @@ const out = seo.normalize(answer, context()) as { blocks: ContentTextBlock[] };
   assert.match(contentExportFile("txt", { slug: "s", title: "t", html }, { levelLabels: true }).body, /^\[H1\] Luxusuhren Ankauf Düsseldorf\n\n\[H2\] Ihre Uhr/);
   assert.match(htmlToMarkdown(html), /^# Luxusuhren Ankauf Düsseldorf\n\n## Ihre Uhr/);
   assert.match(htmlToPlainText(html), /^Luxusuhren Ankauf Düsseldorf\n\nIhre Uhr/);
-  assert.match(blocksToPromptText(out.blocks), /^\[Abschnitt hero\]\n# Luxusuhren Ankauf Düsseldorf\n\n\[Abschnitt zusammenfassung\]/, "what the next steps read");
+  assert.match(blocksToPromptText(out.blocks), /^\[Abschnitt hero · role hero\]\n# Luxusuhren Ankauf Düsseldorf\n\n\[Abschnitt zusammenfassung · role sonstiges\]/, "what the next steps read");
   assert.equal(rephraseBlockCount(out.blocks.slice(0, 1)), 0, "Watermark leaves a heading-only block alone");
   console.log("heading-only block everywhere: ok");
 }
