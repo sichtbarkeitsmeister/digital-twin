@@ -72,6 +72,7 @@
     "test:client-portal-messages": "tsx scripts/test-client-portal-messages.ts",
     "test:client-portal-results": "tsx scripts/test-client-portal-results.ts",
     "test:client-portal-tasks": "tsx scripts/test-client-portal-tasks.ts",
+    "test:client-portal-profile": "tsx scripts/test-client-portal-profile.ts",
     "test:org-crawl-prefill": "tsx scripts/test-org-crawl-prefill.ts",
     "test:meeting-briefing": "tsx scripts/test-meeting-briefing.ts",
     "test:survey-paste-retry": "tsx scripts/test-survey-paste-retry.ts",

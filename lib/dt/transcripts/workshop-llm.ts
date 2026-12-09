@@ -93,6 +93,7 @@ const callTool: WorkshopToolCall = async (input) => {
   });
   return readWorkshopToolResult(result, input.tool.name);
 };
+export { callTool as callWorkshopTool };
 
 export async function summarizeTranscript(input: {
   organisationName: string;
