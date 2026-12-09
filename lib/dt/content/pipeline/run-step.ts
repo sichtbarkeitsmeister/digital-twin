@@ -71,6 +71,16 @@ import {
   type KeptPassageItems,
 } from "@/lib/dt/content/pipeline/keep-guard";
 import { keepPendingPlaceholders } from "@/lib/dt/content/pipeline/kunde-prueft";
+import {
+  missingRequiredRoles,
+  readRoleGuardProgress,
+  roleGuardApplies,
+  roleGuardFindings,
+  roleGuardRetryNote,
+  roleGuardWaits,
+  type RoleGuardProgress,
+  type RoleGuardRole,
+} from "@/lib/dt/content/pipeline/role-guard";
 import { PAGE_FACTS_USAGE_MODE, emptyPageFacts, evaluationSkipReason, pageFactsFromCall, pageFactsPrompt } from "@/lib/dt/content/pipeline/page-facts";
 import { readPageFacts, withoutPageFacts, type ContentPageFacts } from "@/lib/dt/content/pipeline/page-facts-model";
 import { CONTENT_RESEARCH_USAGE_MODE, EXISTING_TEXT_MAX_CHARS, runContentResearch } from "@/lib/dt/content/pipeline/research";
@@ -85,6 +95,7 @@ import {
   contentStepSpec,
   keptPassages,
   keptPassagesBlock,
+  type AnalyseOutput,
   type ContentPipelineContext,
   type ContentStepSpec,
   type FaktencheckOutput,
@@ -497,6 +508,57 @@ export async function keepGuardRerun(input: {
 }
 
 /**
+ * The role guard's rerun after SEO (`role-guard.ts`): the step once more with the note which of
+ * Pain Points and Wunschergebnis is missing, what the Analyse found for it and the first answer.
+ * The new answer is kept only when it misses fewer roles and loses no more kept passages than the
+ * first; a failed call leaves the first.
+ */
+export async function roleGuardRerun(input: {
+  spec: ContentStepSpec;
+  context: ContentPipelineContext;
+  models: string[];
+  timeoutMs: number | undefined;
+  output: unknown;
+  missing: readonly RoleGuardRole[];
+  /** The kept passages of the page (keep-guard); empty on pages without them. */
+  keepItems: readonly KeptPassageItems[];
+  fromScratch: boolean;
+  onCall: (call: ModelCall) => Promise<void>;
+  /** Tests hand in a stub; no network. */
+  callTool?: typeof callContentTool;
+}): Promise<{ output: unknown; missing: RoleGuardRole[]; call: ModelCall | null }> {
+  const { spec, context } = input;
+  const analyse = (context.outputs[CONTENT_STEP_ANALYSE] as Partial<AnalyseOutput> | undefined)?.hormozi;
+  const note = roleGuardRetryNote(input.missing, analyse, outputBlocks(input.output));
+  let call: ModelCall | null = null;
+  try {
+    call = await (input.callTool ?? callContentTool)({
+      models: input.models,
+      system: spec.system,
+      user: `${spec.user}\n\n${note}`,
+      tool: spec.tool,
+      maxTokens: spec.maxTokens,
+      timeoutMs: input.timeoutMs,
+    });
+    await input.onCall(call);
+    const retried = keepPending(spec.normalize(call.json, context), context);
+    const blocks = outputBlocks(retried);
+    const missing = missingRequiredRoles(blocks);
+    const keptLosses = (output: unknown) =>
+      input.keepItems.length > 0
+        ? keepGuardMissCount(checkKeptPassages(input.keepItems, context.blocks, outputBlocks(output), { fromScratch: input.fromScratch }).missing)
+        : 0;
+    if (blocks.length > 0 && missing.length < input.missing.length && keptLosses(retried) <= keptLosses(input.output)) {
+      return { output: retried, missing, call };
+    }
+  } catch (error) {
+    // The first answer stands; what it lacks becomes an open point.
+    console.warn("[content] role-guard rerun failed:", error instanceof Error ? error.message : error);
+  }
+  return { output: input.output, missing: [...input.missing], call };
+}
+
+/**
  * One tool call on Claude, plus the step's own second attempt when its `retryHint` asks for
  * one and enough of the budget is left. Both calls are billed; the better-scored output is
  * kept. Watermark Entfernung does not come through here (see `runRephraseStep`); the
@@ -627,12 +689,19 @@ export async function runContentStep(
   // names (`keep-guard.ts`). A first answer saved for the rerun is taken up instead of asked again.
   const keepItems = def.writesText ? keepGuardItems(context) : [];
   const guardKey = keepItems.length > 0 ? keepGuardTextKey(context) : "";
-  const resumed = guardKey ? readKeepGuardProgress(steps.find((s) => s.step === step)?.output, guardKey) : null;
+  const stepOutput = steps.find((s) => s.step === step)?.output;
+  const resumed = guardKey ? readKeepGuardProgress(stepOutput, guardKey) : null;
+  // Pain Points and Wunschergebnis (`role-guard.ts`): checked after every text step on every page
+  // type but Ratgeber and Über uns; only SEO reruns. Its answer may wait in the step row like the keep-guard's.
+  const rolesChecked = def.writesText && roleGuardApplies(context.page.page_type);
+  const roleKey = rolesChecked && def.step === CONTENT_STEP_SEO ? keepGuardTextKey(context) : "";
+  const roleResumed = roleKey && !resumed ? readRoleGuardProgress(stepOutput, roleKey) : null;
+  const saved = resumed ?? roleResumed;
 
   let output: unknown;
   const calls: ModelCall[] = [];
-  if (resumed) {
-    output = resumed.output;
+  if (saved) {
+    output = saved.output;
   } else {
     const first = await callStep(spec, context, models[def.tier], timeoutMs);
     output = first.output;
@@ -642,31 +711,53 @@ export async function runContentStep(
     }
   }
   const carried = {
-    inputTokens: resumed?.input_tokens ?? 0,
-    outputTokens: resumed?.output_tokens ?? 0,
-    cacheWriteTokens: resumed?.cache_write_tokens ?? 0,
-    cacheReadTokens: resumed?.cache_read_tokens ?? 0,
+    inputTokens: saved?.input_tokens ?? 0,
+    outputTokens: saved?.output_tokens ?? 0,
+    cacheWriteTokens: saved?.cache_write_tokens ?? 0,
+    cacheReadTokens: saved?.cache_read_tokens ?? 0,
   };
   const totals = () => ({
-    model: calls[calls.length - 1]?.model ?? resumed?.model ?? "",
+    model: calls[calls.length - 1]?.model ?? saved?.model ?? "",
     usage: sumCallUsage(calls, carried),
-    costEur: calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), resumed?.cost_eur ?? 0),
-    stopReason: lastStopReason(calls) ?? resumed?.stop_reason ?? null,
+    costEur: calls.reduce((sum, call) => sum + estimateCostEur(call.model, call.usage), saved?.cost_eur ?? 0),
+    stopReason: lastStopReason(calls) ?? saved?.stop_reason ?? null,
   });
+  /**
+   * Too little time for a second whole text: the answer so far waits in the step row and the next
+   * tick reruns from it (`partial`), without paying the first call again.
+   */
+  const waitForRerun = async (record: (sofar: ReturnType<typeof totals>) => KeepGuardProgress | RoleGuardProgress): Promise<StepOutcome> => {
+    const sofar = totals();
+    if (!(await pageStillOurs(service, page))) {
+      return { step, halted: true, discarded: true, model: sofar.model, costEur: sofar.costEur };
+    }
+    const progress = record(sofar);
+    await upsertStep(service, page, step, {
+      status: "pending",
+      output: progress as unknown as Record<string, unknown>,
+      model: sofar.model || null,
+      input_tokens: progress.input_tokens,
+      output_tokens: progress.output_tokens,
+      cache_write_tokens: sofar.usage.cacheWriteTokens,
+      cache_read_tokens: sofar.usage.cacheReadTokens,
+      cost_eur: progress.cost_eur,
+      error: null,
+      stop_reason: sofar.stopReason,
+      finished_at: null,
+    });
+    return { step, halted: false, partial: true, model: sofar.model, costEur: 0 };
+  };
 
-  let keepFindings: ContentFinding[] | undefined;
-  if (keepItems.length > 0) {
+  let keepFindings: ContentFinding[] | undefined = roleResumed?.keep_findings ?? undefined;
+  // A resumed role-guard answer has been through the keep-guard already (its result is saved with it).
+  if (keepItems.length > 0 && !roleResumed) {
     const fromScratch = def.step === CONTENT_STEP_SEO;
     let check = checkKeptPassages(keepItems, context.blocks, outputBlocks(output), { fromScratch });
     if (check.lost.length > 0) {
       const remaining = deadline - Date.now();
       if (!resumed && remaining < KEEP_GUARD_RERUN_MIN_MS) {
         // Too little time for a second whole text: the first answer waits in the step row.
-        const sofar = totals();
-        if (!(await pageStillOurs(service, page))) {
-          return { step, halted: true, discarded: true, model: sofar.model, costEur: sofar.costEur };
-        }
-        const progress: KeepGuardProgress = {
+        return waitForRerun((sofar) => ({
           version: 1,
           phase: "keep_guard",
           text_key: guardKey,
@@ -678,21 +769,7 @@ export async function runContentStep(
           cache_read_tokens: sofar.usage.cacheReadTokens,
           cost_eur: roundEur(sofar.costEur),
           stop_reason: sofar.stopReason,
-        };
-        await upsertStep(service, page, step, {
-          status: "pending",
-          output: progress as unknown as Record<string, unknown>,
-          model: sofar.model || null,
-          input_tokens: progress.input_tokens,
-          output_tokens: progress.output_tokens,
-          cache_write_tokens: sofar.usage.cacheWriteTokens,
-          cache_read_tokens: sofar.usage.cacheReadTokens,
-          cost_eur: progress.cost_eur,
-          error: null,
-          stop_reason: sofar.stopReason,
-          finished_at: null,
-        });
-        return { step, halted: false, partial: true, model: sofar.model, costEur: 0 };
+        }));
       }
       const rerun = await keepGuardRerun({
         spec,
@@ -714,6 +791,53 @@ export async function runContentStep(
     }
     keepFindings = keepGuardFindings(check.missing, `dem Schritt ${def.name}`);
   }
+
+  let roleFindings: ContentFinding[] | undefined;
+  if (rolesChecked) {
+    let missing = missingRequiredRoles(outputBlocks(output));
+    if (def.step === CONTENT_STEP_SEO && missing.length > 0) {
+      const remaining = deadline - Date.now();
+      if (roleGuardWaits({ remainingMs: remaining, minMs: KEEP_GUARD_RERUN_MIN_MS, resumed: Boolean(roleResumed) })) {
+        return waitForRerun((sofar) => ({
+          version: 1,
+          phase: "role_guard",
+          text_key: roleKey,
+          output,
+          keep_findings: keepFindings ?? null,
+          model: sofar.model,
+          input_tokens: sofar.usage.inputTokens,
+          output_tokens: sofar.usage.outputTokens,
+          cache_write_tokens: sofar.usage.cacheWriteTokens,
+          cache_read_tokens: sofar.usage.cacheReadTokens,
+          cost_eur: roundEur(sofar.costEur),
+          stop_reason: sofar.stopReason,
+        }));
+      }
+      const rerun = await roleGuardRerun({
+        spec,
+        context,
+        models: models[def.tier],
+        timeoutMs: roleResumed ? timeoutMs : remaining,
+        output,
+        missing,
+        keepItems,
+        fromScratch: true,
+        onCall: async (call) => {
+          calls.push(call);
+          await recordCall(call);
+        },
+      });
+      if (rerun.output !== output) {
+        output = rerun.output;
+        // The kept passages are checked again on the text that is saved.
+        if (keepItems.length > 0) {
+          keepFindings = keepGuardFindings(checkKeptPassages(keepItems, context.blocks, outputBlocks(output), { fromScratch: true }).missing, `dem Schritt ${def.name}`);
+        }
+      }
+      missing = rerun.missing;
+    }
+    roleFindings = roleGuardFindings(missing, `dem Schritt ${def.name}`);
+  }
   const { model, usage, costEur, stopReason } = totals();
 
   // „Stoppen“, „Zurücksetzen“ or a new start while the model was answering: the cost is
@@ -724,7 +848,13 @@ export async function runContentStep(
 
   // The Endabnahme also lists what this text repeats from the other pages (code only).
   const duplicateFindings = def.step === CONTENT_STEP_ENDABNAHME ? await loadDuplicateFindings(service, page) : undefined;
-  const patch = stepPatchFor(def, output, { ...page, knowledge: context.knowledge, duplicateFindings, keepGuardFindings: keepFindings });
+  const patch = stepPatchFor(def, output, {
+    ...page,
+    knowledge: context.knowledge,
+    duplicateFindings,
+    keepGuardFindings: keepFindings,
+    roleGuardFindings: roleFindings,
+  });
   const { pagePatch, stepStatus, halted } = patch;
   pagePatch.cost_eur = roundEur(num(page.cost_eur) + costEur);
   const settled = await settleQuestionPlan(service, page, patch, output);
@@ -1106,6 +1236,10 @@ async function runAktualitaetStep(input: {
     knowledge: context.knowledge,
     faktencheck_findings: Array.isArray(faktencheck?.findings) ? faktencheck.findings : [],
     keepGuardFindings: keepFindings,
+    // The check keeps every role; its own findings replace the page's, so the role guard's come back here.
+    roleGuardFindings: roleGuardApplies(context.page.page_type)
+      ? roleGuardFindings(missingRequiredRoles(output.blocks), `der ${def.name}`)
+      : undefined,
   });
   const { pagePatch, stepStatus, halted, resetFrom } = patch;
   pagePatch.cost_eur = roundEur(num(page.cost_eur) + progress.cost_eur);

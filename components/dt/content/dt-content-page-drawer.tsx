@@ -1154,6 +1154,7 @@ export function DtContentPageDrawer(props: {
                           title={`Text: ${review.name}`}
                           highlightBlockIds={highlightIds}
                           showHeadingLevels
+                          showBlockRoles
                           kundePrueft={review.kunde_prueft}
                           editable={textEditable}
                           onEditBlock={saveTextEdit}

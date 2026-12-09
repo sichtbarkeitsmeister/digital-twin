@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { blockRoleLabelCss } from "@/lib/dt/content/block-roles";
 import { markKundePrueftHtml } from "@/lib/dt/content/pipeline/kunde-prueft";
 
 const SAFE_BLOCK_ID = /^[a-z0-9_-]+$/i;
@@ -61,7 +62,7 @@ export function serializeEditedSection(section: HTMLElement): { heading: string 
   return { heading, html };
 }
 
-function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headingLevels: boolean; editable: boolean }): string {
+function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headingLevels: boolean; blockRoles: boolean; editable: boolean }): string {
   const highlights = highlightBlockIds
     .filter((id) => SAFE_BLOCK_ID.test(id))
     .map((id) => `[data-block-id="${id}"]`)
@@ -70,6 +71,8 @@ function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headi
   const levels = options.headingLevels
     ? "h1::before{content:'[H1] '}h2::before{content:'[H2] '}h3::before{content:'[H3] '}h4::before{content:'[H4] '}"
     : "";
+  // Likewise the role label („Pain Points“) next to the heading: drawn from data-block-role, never text.
+  const roles = options.blockRoles ? blockRoleLabelCss() : "";
   const editing = options.editable
     ? `
     [data-block-id]{cursor:text;transition:background-color .12s,border-color .12s}
@@ -86,6 +89,7 @@ function buildSrcDoc(html: string, highlightBlockIds: string[], options: { headi
     h3{font-size:16px;font-weight:600;margin:20px 0 6px}
     h4{font-size:14px;font-weight:600;margin:16px 0 4px}
     ${levels}
+    ${roles}
     p{margin:0 0 12px}
     ul,ol{margin:0 0 12px;padding-left:22px}
     li{margin:4px 0}
@@ -111,6 +115,8 @@ export function DtContentTextFrame(props: {
   highlightBlockIds?: string[];
   /** „[H2]“ in front of every heading (the Texte page window); display only. */
   showHeadingLevels?: boolean;
+  /** The Abschnitt's role („Pain Points“, „Ablauf“ …) next to its heading (the Texte page window); display only. */
+  showBlockRoles?: boolean;
   /** Questions the customer is checking: their placeholders show as a bold, marked „[KUNDE PRÜFT: …]“. */
   kundePrueft?: readonly string[];
   /** Click into the text to change it. */
@@ -129,9 +135,9 @@ export function DtContentTextFrame(props: {
       buildSrcDoc(
         markKundePrueftHtml(props.html, pendingKey ? pendingKey.split("\n") : [], { className: "kunde-prueft" }),
         highlightKey ? highlightKey.split("|") : [],
-        { headingLevels: Boolean(props.showHeadingLevels), editable },
+        { headingLevels: Boolean(props.showHeadingLevels), blockRoles: Boolean(props.showBlockRoles), editable },
       ),
-    [props.html, highlightKey, props.showHeadingLevels, pendingKey, editable],
+    [props.html, highlightKey, props.showHeadingLevels, props.showBlockRoles, pendingKey, editable],
   );
 
   const measure = useCallback(() => {

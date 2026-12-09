@@ -119,6 +119,7 @@
     "test:content-analyse-prompt": "tsx scripts/test-content-analyse-prompt.ts",
     "test:content-existing-inventory": "tsx scripts/test-content-existing-inventory.ts",
     "test:content-step-prompt-links": "tsx scripts/test-content-step-prompt-links.ts",
+    "test:content-block-roles": "tsx scripts/test-content-block-roles.ts",
     "test:text-tools-geo": "tsx scripts/test-text-tools-geo.ts",
     "test:text-tools-hormozi": "tsx scripts/test-text-tools-hormozi.ts",
     "test:text-tools-seo": "tsx scripts/test-text-tools-seo.ts",

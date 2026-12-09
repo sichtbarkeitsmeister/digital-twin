@@ -3,7 +3,7 @@
  * four formats, the same file names, the same headers. Pure except for `Response`.
  */
 
-import { fullHtmlDocument, htmlToMarkdown, htmlToPlainText } from "@/lib/dt/content/render";
+import { fullHtmlDocument, htmlToMarkdown, htmlToPlainText, stripBlockRoles } from "@/lib/dt/content/render";
 import type { ContentExportFormat } from "@/lib/dt/content/types";
 
 export const CONTENT_EXPORT_FORMATS: readonly ContentExportFormat[] = ["html", "fragment", "md", "txt"];
@@ -32,6 +32,8 @@ export type ContentExportFile = { body: string; filename: string; contentType: s
  * its level („[H2] …“; Markdown then always from the HTML, since the stored Markdown has no marks).
  * The Texte page export sets it for `.txt` always and for `.md` on request; the standalone tools
  * export as before. HTML and the HTML fragment never carry the marks: they are published.
+ * Neither do they carry the roles of the Abschnitte (`data-block-role`, a page-window aid only);
+ * .txt and .md drop every `<section>` anyway.
  */
 export function contentExportFile(
   format: ContentExportFormat,
@@ -59,10 +61,10 @@ export function contentExportFile(
         contentType: "text/markdown; charset=utf-8",
       };
     case "fragment":
-      return { body: source.html, filename: `${source.slug}.fragment.html`, contentType: "text/html; charset=utf-8" };
+      return { body: stripBlockRoles(source.html), filename: `${source.slug}.fragment.html`, contentType: "text/html; charset=utf-8" };
     default:
       return {
-        body: fullHtmlDocument(source.title, source.html, source.metaDescription),
+        body: fullHtmlDocument(source.title, stripBlockRoles(source.html), source.metaDescription),
         filename: `${source.slug}.html`,
         contentType: "text/html; charset=utf-8",
       };

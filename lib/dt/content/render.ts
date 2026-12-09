@@ -1,10 +1,11 @@
 /**
  * Text representation of a page: ordered blocks, each rendered as
- * `<section data-block-id="…">` so the drawer can highlight and edit them.
+ * `<section data-block-id="…" data-block-role="…">` so the drawer can highlight and edit them.
  * Pure functions, safe for client components and tests.
  */
 
 import { parseJsonLenient } from "@/lib/ai/tolerant-json";
+import { readBlockRole, type ContentBlockRole } from "@/lib/dt/content/block-roles";
 
 export type ContentTextBlock = {
   id: string;
@@ -14,6 +15,12 @@ export type ContentTextBlock = {
   level: 1 | 2 | 3 | 4;
   /** Body HTML (paragraphs, lists, emphasis). Never contains the heading. */
   html: string;
+  /**
+   * What the Abschnitt does on the page (Hero, Pain Points, Ablauf …; block-roles.ts). Stored as
+   * `data-block-role` next to `data-block-id`; absent on texts written before roles existed and on
+   * uploaded or crawled texts.
+   */
+  role?: ContentBlockRole;
 };
 
 const BLOCK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,59}$/;
@@ -176,7 +183,9 @@ export function normalizeBlocks(input: unknown, options: { overLimit?: "throw" |
           ? rawLevel
           : 2;
     const idBase = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim().toLowerCase() : heading || "abschnitt";
-    blocks.push({ id: uniqueId(idBase, used), heading: heading || null, level, html: bodyHtml });
+    // Unknown → „sonstiges“, none → absent (the caller may carry the previous one over).
+    const role = readBlockRole(rec.role);
+    blocks.push({ id: uniqueId(idBase, used), heading: heading || null, level, html: bodyHtml, ...(role ? { role } : {}) });
   }
   // A caller that reports the limits itself (an upload's own checks, with its own messages)
   // gets every Abschnitt whole and the first `CONTENT_MAX_BLOCKS` of them.
@@ -196,14 +205,27 @@ export function headingLevelLabel(level: ContentTextBlock["level"]): string {
   return `[H${level}]`;
 }
 
-export function renderBlocksHtml(blocks: readonly ContentTextBlock[], options: { levelLabels?: boolean } = {}): string {
+/**
+ * Blocks → the stored page HTML. The role goes next to the id (`data-block-role`), unless
+ * `roles: false` (HTML for a model that is not to see roles, e.g. Grok in the Watermark Entfernung).
+ */
+export function renderBlocksHtml(blocks: readonly ContentTextBlock[], options: { levelLabels?: boolean; roles?: boolean } = {}): string {
+  const withRoles = options.roles !== false;
   return blocks
     .map((b) => {
       const label = options.levelLabels ? `${headingLevelLabel(b.level)} ` : "";
       const heading = b.heading ? `<h${b.level}>${label}${escapeHtml(b.heading)}</h${b.level}>` : "";
-      return `<section data-block-id="${escapeHtml(b.id)}">${heading}${b.html ? `\n${b.html}` : ""}</section>`;
+      const role = withRoles && b.role ? ` data-block-role="${escapeHtml(b.role)}"` : "";
+      return `<section data-block-id="${escapeHtml(b.id)}"${role}>${heading}${b.html ? `\n${b.html}` : ""}</section>`;
     })
     .join("\n");
+}
+
+const BLOCK_ROLE_ATTR_RE = /\s+data-block-role\s*=\s*(?:"[^"]*"|'[^']*')/gi;
+
+/** The page HTML without `data-block-role`: what the HTML export and the fragment publish. */
+export function stripBlockRoles(html: string): string {
+  return html.replace(/<section\b[^>]*>/gi, (tag) => tag.replace(BLOCK_ROLE_ATTR_RE, ""));
 }
 
 /**
@@ -233,23 +255,26 @@ export function replaceBlockContent(
 }
 
 const SECTION_RE =
-  /<section\b[^>]*\bdata-block-id\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/section>/gi;
+  /<section\b([^>]*\bdata-block-id\s*=\s*["']([^"']+)["'][^>]*)>([\s\S]*?)<\/section>/gi;
+const ROLE_ATTR_RE = /\bdata-block-role\s*=\s*["']([^"']*)["']/i;
 
-/** Inverse of `renderBlocksHtml`: the stored page HTML back into blocks (edits included). */
+/** Inverse of `renderBlocksHtml`: the stored page HTML back into blocks (edits included), roles included. */
 export function parseBlocksFromHtml(html: string): ContentTextBlock[] {
   const blocks: ContentTextBlock[] = [];
   const used = new Set<string>();
   for (const match of html.matchAll(SECTION_RE)) {
-    const inner = match[2] ?? "";
+    const inner = match[3] ?? "";
+    const role = readBlockRole(match[1]?.match(ROLE_ATTR_RE)?.[1]);
     const headingMatch = inner.match(/^\s*<h([1-4])>([\s\S]*?)<\/h\1>/i);
     const level = (headingMatch ? Number(headingMatch[1]) : 2) as ContentTextBlock["level"];
     const heading = headingMatch ? decodeEntities(headingMatch[2] ?? "").trim() : null;
     const body = headingMatch ? inner.slice(headingMatch[0].length) : inner;
     blocks.push({
-      id: uniqueId(match[1]!.trim(), used),
+      id: uniqueId(match[2]!.trim(), used),
       heading: heading || null,
       level: level === 1 || level === 3 || level === 4 ? level : 2,
       html: body.trim(),
+      ...(role ? { role } : {}),
     });
   }
   return blocks;
@@ -369,12 +394,15 @@ export function fullHtmlDocument(title: string, bodyHtml: string, metaDescriptio
   return `<!DOCTYPE html>\n<html lang="de">\n<head><meta charset="utf-8"><title>${escapeHtml(title)}</title>${meta}</head>\n<body>\n${bodyHtml}\n</body>\n</html>\n`;
 }
 
-/** Text the LLM reads in later steps: headings as Markdown, body as plain text. */
+/**
+ * Text the LLM reads in later steps: headings as Markdown, body as plain text. A block with a
+ * role names it after the id („[Abschnitt ablauf · role ablauf]“), so the step can keep it.
+ */
 export function blocksToPromptText(blocks: readonly ContentTextBlock[]): string {
   return blocks
     .map((b) => {
       const heading = b.heading ? `${"#".repeat(b.level)} ${b.heading}\n` : "";
-      return `[Abschnitt ${b.id}]\n${heading}${htmlToMarkdown(b.html)}`.trim();
+      return `[Abschnitt ${b.id}${b.role ? ` · role ${b.role}` : ""}]\n${heading}${htmlToMarkdown(b.html)}`.trim();
     })
     .join("\n\n");
 }

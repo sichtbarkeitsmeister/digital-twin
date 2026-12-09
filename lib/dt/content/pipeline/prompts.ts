@@ -37,6 +37,7 @@ import {
 } from "@/lib/dt/content/client-wishes";
 import type { ContentPageKeywords } from "@/lib/dt/content/excel-structure";
 import { firstContentGap, hasContentGap } from "@/lib/dt/content/pipeline/gaps";
+import { CONTENT_BLOCK_ROLES, CONTENT_BLOCK_ROLE_MEANINGS, settleBlockRoles } from "@/lib/dt/content/block-roles";
 import {
   brancheRuleGroup,
   contentTonalitaetText,
@@ -50,6 +51,7 @@ import {
   type ContentPageType,
 } from "@/lib/dt/content/page-types";
 import { REPHRASE_SYSTEM, rephraseChunkHtml } from "@/lib/dt/content/pipeline/rephrase";
+import { roleGuardApplies } from "@/lib/dt/content/pipeline/role-guard";
 import {
   CONTENT_STEP_AKTUALITAET,
   CONTENT_STEP_ANALYSE,
@@ -892,6 +894,24 @@ export const QUESTION_RULES = `Fragen und Platzhalter (feste Regel): Eine fehlen
 export const FAKTENCHECK_QUESTION_RULES = `Fragen im Faktencheck (feste Regel): Stelle höchstens wenige Fragen, die wichtigsten zuerst; alles andere ist ein finding mit dem Vorschlag, die Aussage wegzulassen. Jede Frage bekommt scope „firma“ (Angabe über das Unternehmen, auf jeder Seite gleich: Telefon, Adresse, Öffnungszeiten, Google-Profil, Bewertungen, Ansprechpartner …) oder „seite“ (nur diese Seite), und severity high (ohne Antwort nicht veröffentlichbar), medium oder low. grundlegend = true nur, wenn das Hauptthema der Seite selbst zweifelhaft ist (z. B. „Wird diese Leistung überhaupt angeboten?“) – höchstens eine Frage, sonst false. Platzhalter im Text erfasst der Code selbst; als question nur, wenn die Regel oben sie erlaubt.`;
 
 /**
+ * Rollen der Abschnitte: every Claude step that returns the whole text sets `role` on every block
+ * (block-roles.ts). A block without one keeps the role of the same id in the previous text
+ * (`withSettledRoles`), an unknown one becomes „sonstiges“.
+ */
+export const BLOCK_ROLE_RULE = `Rollen der Abschnitte (feste Regel): Jeder Abschnitt bekommt im Feld role genau eine Rolle: ${CONTENT_BLOCK_ROLES.map((role) => `${role} (${CONTENT_BLOCK_ROLE_MEANINGS[role]})`).join("; ")}. Die Rolle sagt, was der Abschnitt für den Leser tut, nicht wie er heißt. Ein Abschnitt, der seinen Inhalt behält, behält seine Rolle; sie steht im aktuellen Text hinter der id („[Abschnitt … · role …]“). Passt keine Rolle, nimm sonstiges. Die Rolle steht nur im Feld role, nie im Text oder in der Überschrift.`;
+
+/**
+ * SEO on every page type the role guard checks (role-guard.ts): Pain Points and Wunschergebnis
+ * belong in the text from the start, so the code check rarely needs its rerun.
+ */
+export const REQUIRED_ROLES_RULE = `Pain Points und Wunschergebnis (feste Regel): Der Text hat mindestens einen Abschnitt mit role pain_points (das Problem des Lesers, Grundlage: hormozi.hauptschmerz und hormozi.einwaende aus der Analyse) und mindestens einen mit role wunschergebnis (Grundlage: hormozi.traumziel). Über den Anbieter nur belegte Fakten. Der Code prüft das.`;
+
+/** The role rules of one text step; the SEO step on a checked page type also gets `REQUIRED_ROLES_RULE`. */
+export function blockRoleRules(context: Pick<ContentPipelineContext, "page">, options: { required?: boolean } = {}): string[] {
+  return options.required && roleGuardApplies(context.page.page_type) ? [BLOCK_ROLE_RULE, REQUIRED_ROLES_RULE] : [BLOCK_ROLE_RULE];
+}
+
+/**
  * „Kontaktdaten (bestätigt)“: only the filled fields. Confirmed facts like the Anbieterfakten;
  * the Google-Profil link is a contact option for a call to action, a rating only when the facts
  * name one.
@@ -1053,8 +1073,13 @@ export const BLOCKS_SCHEMA = {
         type: "string",
         description: "Fließtext als HTML mit <p>, <ul>/<ol>/<li>, <strong>, <em>. Keine Überschrift hier, kein <section>, kein <div>, keine <a>-Tags (interne Links als [LINK: Seitenname]).",
       },
+      role: {
+        type: "string",
+        enum: [...CONTENT_BLOCK_ROLES],
+        description: "Was der Abschnitt für den Leser tut (feste Regel „Rollen der Abschnitte“). Bestehende Abschnitte behalten ihre Rolle.",
+      },
     },
-    required: ["id", "heading", "level", "html"],
+    required: ["id", "heading", "level", "html", "role"],
   },
 } as const;
 
@@ -1425,6 +1450,7 @@ function seo(context: ContentPipelineContext): ContentStepSpec {
       `Allgemeine Regeln (jeder Seitentyp):\n${general}`,
       `Seitentyp-Vorlage (gilt bei Widerspruch vor den allgemeinen Regeln):\n${pageTypeRules(context)}`,
       QUESTION_RULES,
+      ...blockRoleRules(context, { required: true }),
       ...keptPassagesRules(context, KEPT_PASSAGES_SEO_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1581,6 +1607,7 @@ function geo(context: ContentPipelineContext): ContentStepSpec {
     maxTokens: GEO_MAX_TOKENS,
     system: geoSystemPrompt(context.settings, stepInstruction(context, "geo"), [
       QUESTION_RULES,
+      ...blockRoleRules(context),
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1611,6 +1638,7 @@ function hormozi(context: ContentPipelineContext): ContentStepSpec {
     maxTokens: HORMOZI_MAX_TOKENS,
     system: stepSystem(stepInstruction(context, "hormozi"), context.settings, [
       QUESTION_RULES,
+      ...blockRoleRules(context),
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1661,6 +1689,7 @@ function vermenschlichung(context: ContentPipelineContext): ContentStepSpec {
     maxTokens: TEXT_STEP_MAX_TOKENS,
     system: stepSystem(stepInstruction(context, "vermenschlichung"), context.settings, [
       QUESTION_RULES,
+      ...blockRoleRules(context),
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1718,6 +1747,7 @@ function lektorat(context: ContentPipelineContext): ContentStepSpec {
     maxTokens: TEXT_STEP_MAX_TOKENS,
     system: stepSystem(stepInstruction(context, "lektorat"), context.settings, [
       QUESTION_RULES,
+      ...blockRoleRules(context),
       ...keptPassagesRules(context, KEPT_PASSAGES_KEEP_RULE),
       ...clientWishesRules(context),
     ]),
@@ -1868,6 +1898,27 @@ const SPECS: Record<number, (context: ContentPipelineContext) => ContentStepSpec
   [CONTENT_STEP_ENDABNAHME]: endabnahme,
 };
 
+/** The Claude steps that return the whole text with a role per block (the Aktualitätsprüfung keeps every role in its own normaliser). */
+const ROLE_TEXT_STEPS: ReadonlySet<number> = new Set([
+  CONTENT_STEP_SEO,
+  CONTENT_STEP_GEO,
+  CONTENT_STEP_HORMOZI,
+  CONTENT_STEP_VERMENSCHLICHUNG,
+  CONTENT_STEP_LEKTORAT,
+]);
+
+/**
+ * A text step's output with a role on every block: the model's, else the one of the same id in
+ * the previous text, else „sonstiges“ (the hero block: „hero“). Any other output stays as it is.
+ */
+export function withSettledRoles<T>(output: T, previous: readonly ContentTextBlock[]): T {
+  const blocks = (output as { blocks?: unknown } | null)?.blocks;
+  if (!Array.isArray(blocks)) return output;
+  const hero = (b: ContentTextBlock): ContentTextBlock =>
+    b.role || b.id !== CONTENT_HERO_BLOCK_ID ? b : { ...b, role: previous.find((p) => p.id === b.id)?.role ?? "hero" };
+  return { ...(output as object), blocks: settleBlockRoles((blocks as ContentTextBlock[]).map(hero), previous) } as T;
+}
+
 export function contentStepSpec(step: number, context: ContentPipelineContext): ContentStepSpec {
   if (step === CONTENT_STEP_WATERMARK) {
     throw new Error(`Schritt ${step} läuft in Abschnittsgruppen auf Grok (rephraseChunkPrompt), nicht als Tool-Aufruf.`);
@@ -1877,5 +1928,8 @@ export function contentStepSpec(step: number, context: ContentPipelineContext): 
   }
   const build = SPECS[step];
   if (!build) throw new Error(`Unbekannter Schritt ${step}.`);
-  return build(context);
+  const spec = build(context);
+  if (!ROLE_TEXT_STEPS.has(step)) return spec;
+  const normalize = spec.normalize;
+  return { ...spec, normalize: (json, ctx) => withSettledRoles(normalize(json, ctx), ctx.blocks) };
 }

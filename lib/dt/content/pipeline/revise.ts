@@ -8,6 +8,7 @@
  */
 import type Anthropic from "@anthropic-ai/sdk";
 
+import { withRoleOf } from "@/lib/dt/content/block-roles";
 import { isKundePrueft, kundePrueftPlaceholder } from "@/lib/dt/content/pipeline/kunde-prueft";
 import {
   BASE_RULES,
@@ -166,7 +167,11 @@ export function checkRevision(json: unknown, before: ContentTextBlock, request: 
   }
   const proposed = parsed[0];
   if (!proposed) return { ok: false, reasons: ["Die KI hat keinen Abschnitt geliefert."] };
-  const after: ContentTextBlock = { ...proposed, id: before.id, level: before.level, heading: before.heading == null && !proposed.heading ? null : proposed.heading };
+  // Id, level and role are always the old ones: the revision changes the wording, not what the Abschnitt is.
+  const after: ContentTextBlock = withRoleOf(
+    { ...proposed, id: before.id, level: before.level, heading: before.heading == null && !proposed.heading ? null : proposed.heading },
+    before,
+  );
   const reasons: string[] = [];
   const order = revisionOrder(request);
 
