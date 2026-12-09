@@ -7,10 +7,12 @@ import { toast } from "sonner";
 
 import { cn } from "@/components/dt/cn";
 import { contentApi } from "@/components/dt/content/content-api";
+import { ANCHOR_HIGHLIGHT_CLASS, useAnchorHighlight } from "@/components/dt/content/use-anchor-highlight";
 import { DtTextarea } from "@/components/dt/dt-field";
 import { DtPillButton } from "@/components/dt/dt-pill-button";
 import { formatContentDate } from "@/lib/dt/content/presentation";
 import { CONTENT_STEP_PROMPTS_HREF } from "@/lib/dt/content/step-prompts";
+import { contentStepTitle, contentTypePromptAnchor, TYPE_PROMPTS_ANCHOR } from "@/lib/dt/content/step-prompt-links";
 import { TEXTER_PROMPT_HREF } from "@/lib/dt/content/texter-prompt";
 import {
   CONTENT_TYPE_PROMPT_HELP,
@@ -47,6 +49,9 @@ function samePrompts(a: ContentTypePrompts, b: ContentTypePrompts): boolean {
  *
  * `variant="seo_tool"` shows the same card for the standalone SEO tool (Verwaltung → SEO),
  * which has its own set: saving one never changes the other.
+ *
+ * A link with a type's id as hash (`#textvorlage-startseite`, from the SEO step in the page
+ * window) opens the card and scrolls to that type's field; `#textvorlagen` opens the card.
  */
 export function DtContentTypePromptsCard(props: { variant?: ContentTypePromptsCardVariant } = {}) {
   const variant = props.variant ?? "texte";
@@ -58,6 +63,12 @@ export function DtContentTypePromptsCard(props: { variant?: ContentTypePromptsCa
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "reset" | null>(null);
+  const anchors = useMemo(
+    () => (seoTool ? [] : [TYPE_PROMPTS_ANCHOR, ...CONTENT_TYPE_PROMPT_KEYS.map((key) => contentTypePromptAnchor(key, variant))]),
+    [seoTool, variant],
+  );
+  const openCard = useCallback(() => setOpen(true), []);
+  const highlighted = useAnchorHighlight(anchors, { ready: !loading, onMatch: openCard });
 
   const apply = useCallback((next: ContentTypePromptsResult) => {
     setState(next);
@@ -120,11 +131,23 @@ export function DtContentTypePromptsCard(props: { variant?: ContentTypePromptsCa
   }
 
   return (
-    <section aria-label="Textvorlagen" className={cardClass}>
+    <section
+      id={seoTool ? undefined : TYPE_PROMPTS_ANCHOR}
+      aria-label="Textvorlagen"
+      className={cn(cardClass, "scroll-mt-24 transition-shadow duration-300", highlighted === TYPE_PROMPTS_ANCHOR && ANCHOR_HIGHLIGHT_CLASS)}
+    >
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent dark:via-white/10" />
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-sbkm-navy/8 px-4 py-3.5 dark:border-white/8 sm:px-5">
         <div className="grid gap-0.5">
-          <h2 className="text-sm font-semibold tracking-tight text-sbkm-navy dark:text-white">Textvorlagen</h2>
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold tracking-tight text-sbkm-navy dark:text-white">
+            Textvorlagen
+            {seoTool ? null : (
+              // The only step that reads them (pipeline/prompts.ts, seo()); number and name from steps.ts.
+              <span className="rounded-pill bg-sbkm-navy/[0.06] px-2 py-0.5 text-[11px] font-bold tabular-nums text-sbkm-ink-600 dark:bg-white/10 dark:text-white/70">
+                {contentStepTitle("seo")}
+              </span>
+            )}
+          </h2>
           <p className="text-xs text-sbkm-ink-600 dark:text-white/60">
             {seoTool
               ? "Wie das SEO-Werkzeug die sieben Seitentypen schreibt. Eigene Vorlagen dieses Werkzeugs, für alle Organisationen: Änderungen hier ändern Texte nicht, Änderungen unter Texte ändern sie nicht."
@@ -203,8 +226,16 @@ export function DtContentTypePromptsCard(props: { variant?: ContentTypePromptsCa
             {CONTENT_TYPE_PROMPT_KEYS.map((key) => {
               const value = draft?.[key] ?? "";
               const isDefault = isDefaultContentTypePrompt(key, value);
+              const anchor = contentTypePromptAnchor(key, variant);
               return (
-                <div key={key} className="grid gap-1.5">
+                <div
+                  key={key}
+                  id={anchor}
+                  className={cn(
+                    "grid scroll-mt-24 gap-1.5 rounded-dt transition-shadow duration-300",
+                    highlighted === anchor && cn(ANCHOR_HIGHLIGHT_CLASS, "ring-offset-4 ring-offset-white dark:ring-offset-transparent"),
+                  )}
+                >
                   <div className="flex items-baseline justify-between gap-2">
                     <label htmlFor={`type-prompt-${variant}-${key}`} className="text-sm font-semibold text-sbkm-navy dark:text-white">
                       {CONTENT_TYPE_PROMPT_LABELS[key]}

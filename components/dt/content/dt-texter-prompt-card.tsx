@@ -5,12 +5,16 @@ import { useCallback, useEffect, useState } from "react";
 import { FileText, Loader2, RotateCcw, Save } from "lucide-react";
 import { toast } from "sonner";
 
+import { cn } from "@/components/dt/cn";
+import { ANCHOR_HIGHLIGHT_CLASS, useAnchorHighlight } from "@/components/dt/content/use-anchor-highlight";
 import { DtGlassCard } from "@/components/dt/dt-glass-card";
 import { DtPillButton } from "@/components/dt/dt-pill-button";
 import { Textarea } from "@/components/ui/textarea";
+import { contentStepTitle, TEXTER_PROMPT_ANCHOR } from "@/lib/dt/content/step-prompt-links";
 import { DEFAULT_TEXTER_PROMPT, TEXTER_PROMPT_HREF } from "@/lib/dt/content/texter-prompt";
 
 const ENDPOINT = "/api/dt/platform-settings/texter-prompt";
+const ANCHORS = [TEXTER_PROMPT_ANCHOR];
 
 type TexterResponse = {
   ok?: boolean;
@@ -23,6 +27,7 @@ type TexterResponse = {
 /**
  * The general text prompt, shown in full. Same card on Texte (above the six templates)
  * and at the top of Globale Prompts, so the text is on the page and not only behind a link.
+ * „Text-Prompt“ at the SEO step in the page window links here (`#texter-prompt`).
  */
 export function DtTexterPromptCard(props: { placement: "texte" | "global" }) {
   const [saved, setSaved] = useState(DEFAULT_TEXTER_PROMPT);
@@ -32,6 +37,7 @@ export function DtTexterPromptCard(props: { placement: "texte" | "global" }) {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const highlighted = useAnchorHighlight(ANCHORS, { ready: !loading });
 
   const apply = useCallback((json: TexterResponse) => {
     if (!json.ok || typeof json.prompt !== "string") {
@@ -97,17 +103,26 @@ export function DtTexterPromptCard(props: { placement: "texte" | "global" }) {
 
   return (
     <DtGlassCard
-      id="texter-prompt"
+      id={TEXTER_PROMPT_ANCHOR}
       variant="subtle"
       padding="none"
-      className="scroll-mt-24 grid gap-4 p-4 sm:p-5"
+      className={cn(
+        "scroll-mt-24 grid gap-4 p-4 transition-shadow duration-300 sm:p-5",
+        highlighted === TEXTER_PROMPT_ANCHOR && ANCHOR_HIGHLIGHT_CLASS,
+      )}
     >
       <div className="flex items-start gap-3">
         <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-sbkm-mint/15 text-sbkm-navy dark:text-sbkm-mint">
           <FileText className="size-5" aria-hidden />
         </div>
         <div className="grid gap-0.5">
-          <h2 className="font-semibold tracking-tight text-sbkm-navy dark:text-white">Text-Prompt</h2>
+          <h2 className="flex flex-wrap items-center gap-2 font-semibold tracking-tight text-sbkm-navy dark:text-white">
+            Text-Prompt
+            {/* The only step that reads it (pipeline/prompts.ts, seo()); number and name from steps.ts. */}
+            <span className="rounded-pill bg-sbkm-navy/[0.06] px-2 py-0.5 text-[11px] font-bold tabular-nums text-sbkm-ink-600 dark:bg-white/10 dark:text-white/70">
+              {contentStepTitle("seo")}
+            </span>
+          </h2>
           <p className="text-sm text-sbkm-ink-600 dark:text-white/55">
             Allgemeine Regeln für jeden Seitentyp. Die sieben Textvorlagen ergänzen ihn; bei Widerspruch gilt die
             Vorlage. Gilt ab dem nächsten SEO-Schritt.

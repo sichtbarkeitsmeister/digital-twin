@@ -4,9 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { ListOrdered, Loader2, RotateCcw, Save } from "lucide-react";
 import { toast } from "sonner";
 
+import { cn } from "@/components/dt/cn";
+import { ANCHOR_HIGHLIGHT_CLASS, useAnchorHighlight } from "@/components/dt/content/use-anchor-highlight";
 import { DtGlassCard } from "@/components/dt/dt-glass-card";
 import { DtPillButton } from "@/components/dt/dt-pill-button";
 import { Textarea } from "@/components/ui/textarea";
+import { contentStepPromptAnchor, contentStepTitle } from "@/lib/dt/content/step-prompt-links";
 import {
   CONTENT_STEP_PROMPT_KEYS,
   CONTENT_STEP_PROMPT_MAX_CHARS,
@@ -27,6 +30,9 @@ type StepPromptsResponse = {
   persisted?: boolean;
 };
 
+/** The card ids a link may open („#schritt-prompt-geo“). */
+const ANCHORS = CONTENT_STEP_PROMPT_KEYS.map(contentStepPromptAnchor);
+
 const NO_CUSTOM = Object.fromEntries(CONTENT_STEP_PROMPT_KEYS.map((key) => [key, false])) as Record<ContentStepPromptKey, boolean>;
 
 /** `{{name}}` placeholders a text uses, so the card can explain them. */
@@ -41,6 +47,8 @@ function StepPromptCard(props: {
   custom: boolean;
   loading: boolean;
   persisted: boolean;
+  /** Opened by a link („Prompt öffnen“ in the page window): ring around the card for a moment. */
+  highlighted: boolean;
   onSaved: (json: StepPromptsResponse) => void;
 }) {
   const { stepKey } = props;
@@ -84,19 +92,15 @@ function StepPromptCard(props: {
 
   return (
     <DtGlassCard
-      id={`schritt-prompt-${stepKey}`}
+      id={contentStepPromptAnchor(stepKey)}
       variant="subtle"
       padding="none"
-      className="scroll-mt-24 grid gap-3 p-4 sm:p-5"
+      className={cn("scroll-mt-24 grid gap-3 p-4 transition-shadow duration-300 sm:p-5", props.highlighted && ANCHOR_HIGHLIGHT_CLASS)}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="grid gap-0.5">
-          <h3 className="font-semibold tracking-tight text-sbkm-navy dark:text-white">{meta.label}</h3>
-          <p className="text-sm text-sbkm-ink-600 dark:text-white/55">{meta.description}</p>
-        </div>
-        <span className="shrink-0 rounded-pill bg-sbkm-navy/[0.06] px-2 py-0.5 text-[11px] font-bold tabular-nums text-sbkm-ink-600 dark:bg-white/10 dark:text-white/70">
-          Schritt {meta.step}
-        </span>
+      <div className="grid gap-0.5">
+        {/* Number and name from pipeline/steps.ts, as in the steps table of the page window. */}
+        <h3 className="font-semibold tracking-tight text-sbkm-navy dark:text-white">{contentStepTitle(stepKey)}</h3>
+        <p className="text-sm text-sbkm-ink-600 dark:text-white/55">{meta.description}</p>
       </div>
       <Textarea
         aria-label={`${meta.label}-Prompt`}
@@ -152,6 +156,7 @@ function StepPromptCard(props: {
 
 /**
  * The editable step instructions of Texte (Globale Prompts, under the Text-Prompt), one card per key of `CONTENT_STEP_PROMPT_KEYS`.
+ * „Prompt öffnen“ in the page window links to a card by its id; the card scrolls into view and is highlighted.
  * Each card saves on its own; an empty text or „Auf Standard zurücksetzen“ means the
  * built-in instruction. The locked rules, Text-Prompt and Textvorlagen stay in code.
  */
@@ -161,6 +166,7 @@ export function DtContentStepPromptCards() {
   const [persisted, setPersisted] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const highlighted = useAnchorHighlight(ANCHORS, { ready: !loading });
 
   const apply = useCallback((json: StepPromptsResponse) => {
     if (!json.ok || !json.prompts) {
@@ -226,6 +232,7 @@ export function DtContentStepPromptCards() {
           custom={custom[key]}
           loading={loading}
           persisted={persisted}
+          highlighted={highlighted === contentStepPromptAnchor(key)}
           onSaved={apply}
         />
       ))}
