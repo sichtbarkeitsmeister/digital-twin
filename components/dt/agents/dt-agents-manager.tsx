@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { LayoutGroup } from "framer-motion";
 import { Blend, FileSearch, Plus, Users } from "lucide-react";
@@ -181,13 +181,30 @@ export function DtAgentsManager(props: {
     seo_advisor: "",
   });
 
+  // `?agent=` value seen on the last run, and one that still has to be opened
+  // (its row may not be loaded yet).
+  const lastUrlAgentRef = useRef<string | null | undefined>(undefined);
+  const pendingUrlAgentRef = useRef<string | null>(null);
+
   // Keep Survey-KI focus in sync when opening an agent from deep links.
+  // Only a change of the URL opens an agent: after Speichern/Abbrechen the URL
+  // still holds the old `?agent=` until router.replace lands, and reopening the
+  // form from it would refill it with the stale row (the old prompt).
   useEffect(() => {
     const agentFromUrl = searchParams.get("agent");
-    if (!agentFromUrl) return;
-    if (editingId === agentFromUrl) return;
-    const row = agents.find((a) => a.id === agentFromUrl);
+    if (agentFromUrl !== lastUrlAgentRef.current) {
+      lastUrlAgentRef.current = agentFromUrl;
+      pendingUrlAgentRef.current = agentFromUrl;
+    }
+    const pending = pendingUrlAgentRef.current;
+    if (!pending) return;
+    if (editingId === pending) {
+      pendingUrlAgentRef.current = null;
+      return;
+    }
+    const row = agents.find((a) => a.id === pending);
     if (!row) return;
+    pendingUrlAgentRef.current = null;
     setEditingId(row.id);
     // Customers land on the read-only settings view; staff on full edit.
     setQuickActionsOnly(false);
