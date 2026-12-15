@@ -78,7 +78,16 @@ import {
   hasLegacyContentSteps,
   runningPageDetail,
 } from "../lib/dt/content/pipeline/steps";
-import { callXaiText, DEFAULT_XAI_MODEL, resolveXaiModels, XAI_MISSING_KEY_MESSAGE, XAI_MODEL_FALLBACKS, XaiTimeoutError } from "../lib/dt/content/pipeline/xai";
+import { ContentLlmError } from "../lib/dt/content/pipeline/llm";
+import {
+  callXaiText,
+  DEFAULT_XAI_MODEL,
+  resolveXaiModels,
+  XAI_MISSING_KEY_MESSAGE,
+  XAI_MODEL_FALLBACKS,
+  XaiEmptyAnswerError,
+  XaiTimeoutError,
+} from "../lib/dt/content/pipeline/xai";
 import { estimateCostEur, priceForModel } from "../lib/dt/content/pricing";
 import { approveNeedsConfirm } from "../lib/dt/content/presentation";
 import { parseBlocksFromHtml, renderBlocksHtml } from "../lib/dt/content/render";
@@ -1411,6 +1420,56 @@ async function runXai() {
       error instanceof Error && /keinen Text/.test(error.message) && /Das kann ich nicht/.test(error.message) && (error as { retryable?: boolean }).retryable === true,
     "an empty answer names what Grok said",
   );
+
+  // xAI sends non-ASCII unescaped. A German answer with „…“, “…” and ’ is read as sent: the
+  // body is strict JSON, not LLM output to repair (that repair turned “ into " and lost the answer).
+  const germanContent = '<section data-block-id="ablauf"><p>„Gesund leben“ ist ein “quick win”. Geht’s auch ohne?</p></section>';
+  const germanBody = JSON.stringify({
+    id: "c-1",
+    object: "chat.completion",
+    model: "grok-4.3",
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: germanContent } }],
+    usage: { prompt_tokens: 210, completion_tokens: 42 },
+  });
+  assert.ok(germanBody.includes("„Gesund leben“") && germanBody.includes("Geht’s"), "the stub body carries the characters unescaped, like xAI");
+  const german = await callXaiText({
+    system: "s",
+    user: "u",
+    maxTokens: 100,
+    env: { XAI_API_KEY: "k" },
+    fetchImpl: async () => new Response(germanBody, { status: 200 }),
+    models: ["grok-4"],
+  });
+  assert.equal(german.text, germanContent, "the content comes back byte for byte");
+  assert.deepEqual(german.usage, { inputTokens: 210, outputTokens: 42 });
+  assert.equal(german.finishReason, "stop");
+
+  // A 200 whose body is no JSON is no empty answer: one call, retryable, not „keinen Text“.
+  let garbledCalls = 0;
+  const garbled = async (): Promise<Response> => {
+    garbledCalls += 1;
+    return new Response("not json", { status: 200 });
+  };
+  await assert.rejects(
+    callXaiText({ system: "s", user: "u", maxTokens: 10, env: { XAI_API_KEY: "k" }, fetchImpl: garbled }),
+    (error: unknown) =>
+      error instanceof ContentLlmError &&
+      error.retryable === true &&
+      !(error instanceof XaiEmptyAnswerError) &&
+      !/keinen Text/.test(error.message) &&
+      /unlesbare Antwort/.test(error.message) &&
+      /not json/.test(error.message),
+    "an unreadable body is its own retryable error",
+  );
+  assert.equal(garbledCalls, 1, "no other model is asked for an unreadable body");
+
+  // The error text of a refused request keeps its quotes as well.
+  const refusedGerman = async (): Promise<Response> => new Response(JSON.stringify({ error: { message: "Feld „max_tokens“ ist zu groß" } }), { status: 400 });
+  await assert.rejects(
+    callXaiText({ system: "s", user: "u", maxTokens: 10, env: { XAI_API_KEY: "k" }, fetchImpl: refusedGerman }),
+    (error: unknown) => error instanceof ContentLlmError && error.message === "Grok hat die Anfrage abgelehnt: Feld „max_tokens“ ist zu groß",
+  );
+
   const rejected = async (): Promise<Response> => new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 });
   await assert.rejects(
     callXaiText({ system: "s", user: "u", maxTokens: 10, env: { XAI_API_KEY: "bad" }, fetchImpl: rejected }),

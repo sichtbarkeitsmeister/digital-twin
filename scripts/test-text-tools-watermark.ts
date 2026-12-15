@@ -440,6 +440,17 @@ async function testChunkCall() {
   assert.equal(usage.length, 1);
   assert.equal(usage[0]!.inputTokens, 120);
 
+  // German quotes in the answer (xAI sends them unescaped) reach the blocks as they are: the
+  // body is read strictly and the section parser keeps „…“, “…” and ’ too. Before, they broke the
+  // body and every section counted as an empty answer.
+  const quoted = (id: string) => `<p>„Gesund leben“ in ${id}: ein “quick win”. Geht’s auch ohne?</p>`;
+  const german = await rephraseWatermarkChunk(blocks, {
+    models: MODELS,
+    call: viaFetch(stubFetch([], { text: (ids) => ids.map((id) => `<section data-block-id="${id}"><h2>Egal</h2>${quoted(id)}</section>`).join("\n") })),
+  });
+  assert.ok(german.ok, german.ok ? "" : german.error.message);
+  if (german.ok) assert.deepEqual(german.value.blocks.map((b) => [b.id, b.html]), blocks.map((b) => [b.id, quoted(b.id)]));
+
   // Slow models from earlier chunks go last.
   let candidates: readonly string[] | undefined;
   const ordered = await rephraseWatermarkChunk(blocks, {
