@@ -6,7 +6,6 @@
  * fails with a German message.
  */
 
-import { tryParseJsonObject } from "@/lib/ai/anthropic-helpers";
 import { ContentLlmError } from "@/lib/dt/content/pipeline/llm";
 
 /** Official xAI variable name; server only, never NEXT_PUBLIC_. */
@@ -76,15 +75,33 @@ export class XaiEmptyAnswerError extends ContentLlmError {
   }
 }
 
-/** What an empty response held: finish_reason, number of choices, usage, a snippet of the body. */
+/**
+ * What an empty response held: finish_reason, number of choices, usage, a snippet of the body.
+ * Without a `choices` list the body is the only clue, so more of it is shown.
+ */
 function emptyDiagnostics(completion: ChatCompletion, body: string): string {
   const parts = [
     `choices=${completion.choices?.length ?? 0}`,
     completion.choices?.[0]?.finish_reason ? `finish_reason=${completion.choices[0].finish_reason}` : "",
     completion.usage ? `tokens=${completion.usage.prompt_tokens ?? 0}/${completion.usage.completion_tokens ?? 0}` : "",
-    `body=${snippet(body).slice(0, 120)}`,
+    `body=${snippet(body, Array.isArray(completion.choices) ? 120 : 400)}`,
   ];
   return parts.filter(Boolean).join(", ");
+}
+
+/**
+ * The HTTP body of an xAI response, read as strict JSON: a plain object or null. Never the
+ * LLM repair of `tryParseJsonObject`: xAI sends non-ASCII unescaped, and that repair turns a
+ * literal “ inside a German „…“ into a bare ", which broke the body and read as an empty
+ * answer (choices=0) although Grok had answered.
+ */
+function parseJsonBody(body: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
@@ -121,7 +138,7 @@ type ChatCompletion = {
 };
 
 function errorText(body: string): string {
-  const parsed = tryParseJsonObject(body);
+  const parsed = parseJsonBody(body);
   const error = parsed?.error;
   if (typeof error === "string") return error;
   if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
@@ -148,9 +165,9 @@ function messageText(message: ChatMessage | null | undefined): string {
   return "";
 }
 
-function snippet(text: string): string {
+function snippet(text: string, max = 160): string {
   const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 160 ? `${clean.slice(0, 157)}…` : clean;
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 async function completeOnce(
@@ -214,7 +231,20 @@ async function completeOnce(
     return { ok: false, modelNotFound: false, error: new ContentLlmError(`Grok hat die Anfrage abgelehnt: ${errorText(body)}`, false) };
   }
 
-  const completion = (tryParseJsonObject(body) ?? {}) as ChatCompletion;
+  const parsed = parseJsonBody(body);
+  if (!parsed) {
+    // Not an empty answer: the body itself is broken. Retrying later may help; asking every
+    // other model for every section (what an empty answer triggers) does not.
+    return {
+      ok: false,
+      modelNotFound: false,
+      error: new ContentLlmError(
+        `Grok hat eine unlesbare Antwort geschickt (${model}). Der Schritt wird später erneut versucht. [body=${snippet(body, 120) || "leer"}]`,
+        true,
+      ),
+    };
+  }
+  const completion = parsed as ChatCompletion;
   const choice = completion.choices?.[0];
   const text = messageText(choice?.message);
   const finishReason = choice?.finish_reason ?? null;
