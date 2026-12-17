@@ -11,6 +11,9 @@ import type { ContentOrgQuestionsResult, ContentQuestion, ContentReview } from "
 
 const sectionTitleClass =
   "flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-sbkm-ink-500 dark:text-white/45";
+/** The heading of one part inside the shared card „Offene Punkte und Fragen“ (page window). */
+export const contentSubTitleClass =
+  "flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-sbkm-navy dark:text-white/80";
 const fieldClass =
   "min-h-[56px] w-full resize-y rounded-dt border border-sbkm-navy/15 bg-white/80 px-3 py-2 text-sm leading-relaxed text-sbkm-navy outline-none placeholder:text-sbkm-ink-500 focus-visible:border-sbkm-mint/40 focus-visible:ring-2 focus-visible:ring-sbkm-mint/30 disabled:opacity-50 dark:border-white/15 dark:bg-white/10 dark:text-white";
 
@@ -41,6 +44,16 @@ function QuestionHead(props: { q: Pick<ContentQuestion, "question" | "section" |
   );
 }
 
+/** The questions „Fragen an den Kunden“ shows, as its count (page questions plus open company questions while the page waits). */
+export function contentQuestionsCount(review: ContentReview): number {
+  const waiting = review.public.state === "braucht_sie" && review.question_stop.status === "waiting";
+  const grundlegend = review.public.state === "braucht_sie" ? review.questions.find((q) => q.grundlegend) ?? null : null;
+  const pageQuestions = grundlegend ? 1 : review.questions.length;
+  const openCompany = waiting ? review.org_questions.filter((q) => q.status === "open").length : 0;
+  if (waiting) return pageQuestions + openCompany;
+  return review.public.state === "braucht_sie" ? review.questions.length : review.collected_questions.length;
+}
+
 /**
  * „Fragen an den Kunden“ in the page window.
  *   - At the page's one stop before the Watermark Entfernung: an answer field per question and
@@ -51,6 +64,8 @@ function QuestionHead(props: { q: Pick<ContentQuestion, "question" | "section" |
  *   - While the page runs: what has been collected, asked once before the Watermark Entfernung.
  *   - Pages that stopped under the old rules: the list as before; „Freigeben“ and „Abschnitt
  *     ändern“ stay where they were.
+ * `embedded`: one part of the page window's card „Offene Punkte und Fragen“, without a card of
+ * its own; what it shows and does is the same.
  */
 export function DtContentQuestionsPanel(props: {
   organisationId: string;
@@ -58,6 +73,7 @@ export function DtContentQuestionsPanel(props: {
   review: ContentReview;
   disabled: boolean;
   onReview: (review: ContentReview, jobId: string | null) => void;
+  embedded?: boolean;
 }) {
   const { review } = props;
   const waiting = review.public.state === "braucht_sie" && review.question_stop.status === "waiting";
@@ -123,14 +139,21 @@ export function DtContentQuestionsPanel(props: {
   }
 
   const collected = review.collected_questions;
-  const count = waiting ? pageQuestions.length + openCompany.length : review.public.state === "braucht_sie" ? review.questions.length : collected.length;
+  const count = contentQuestionsCount(review);
+  const Heading = props.embedded ? "h4" : "h3";
 
   return (
-    <section className="grid gap-2.5 rounded-dt border border-sbkm-navy/10 bg-white p-4 dark:border-white/10 dark:bg-white/[0.05]">
-      <h3 className={sectionTitleClass}>
+    <section
+      className={
+        props.embedded
+          ? "grid gap-2.5"
+          : "grid gap-2.5 rounded-dt border border-sbkm-navy/10 bg-white p-4 dark:border-white/10 dark:bg-white/[0.05]"
+      }
+    >
+      <Heading className={props.embedded ? contentSubTitleClass : sectionTitleClass}>
         Fragen an den Kunden
         <span className="tabular-nums">{count}</span>
-      </h3>
+      </Heading>
 
       {waiting || grundlegend ? (
         <>

@@ -27,7 +27,7 @@ import { DtSelect } from "@/components/dt/dt-select";
 import { contentApi, contentQuery } from "@/components/dt/content/content-api";
 import { downloadContentExport } from "@/components/dt/content/download";
 import { DtContentDictationField } from "@/components/dt/content/dt-content-dictation-field";
-import { DtContentQuestionsPanel } from "@/components/dt/content/dt-content-questions-panel";
+import { DtContentQuestionsPanel, contentQuestionsCount, contentSubTitleClass } from "@/components/dt/content/dt-content-questions-panel";
 import { DtContentStatusBadge } from "@/components/dt/content/dt-content-status-badge";
 import { DtContentMetaFields } from "@/components/dt/content/dt-content-meta-fields";
 import { DtContentPageFactsDialog } from "@/components/dt/content/dt-content-page-facts-dialog";
@@ -403,6 +403,19 @@ export function DtContentPageDrawer(props: {
   }, [findings, review?.html, wholeTextKeys]);
   // Chosen points that are gone (done, or the page changed) drop out of the choice.
   const chosenNow = chosen.filter((key) => findingTargets.has(key));
+  /**
+   * The open points that show „Vorschlag übernehmen“ (a proposal and an Abschnitt it is about);
+   * „Alle Vorschläge übernehmen“ marks exactly these. Points without a clear Abschnitt keep their
+   * own buttons („Vorschlag umsetzen“, „Im ganzen Text umsetzen“) and are never chosen for all.
+   */
+  const choosableKeys = useMemo(
+    () =>
+      review?.html && review.public.state !== "laeuft"
+        ? findings.filter((f) => f.proposal && (findingTargets.get(findingKey(f))?.length ?? 0) > 0).map(findingKey)
+        : [],
+    [findings, findingTargets, review?.html, review?.public.state],
+  );
+  const allChosen = choosableKeys.length > 0 && choosableKeys.every((key) => chosenNow.includes(key));
   const questions = useMemo(() => review?.questions ?? [], [review]);
   // Open points and the Abschnitte a question is about are marked in the text.
   const highlightIds = useMemo(
@@ -490,6 +503,17 @@ export function DtContentPageDrawer(props: {
   function toggleChosen(finding: ContentFinding) {
     const key = findingKey(finding);
     setChosen((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  }
+
+  /** „Alle Vorschläge übernehmen“: every point with „Vorschlag übernehmen“ is marked; nothing runs yet. */
+  function chooseAllProposals() {
+    setChosen((prev) => [...new Set([...prev, ...choosableKeys])]);
+  }
+
+  /** „Auswahl aufheben“: no point marked, „Im ganzen Text umsetzen“ undone as well. */
+  function clearChosen() {
+    setChosen([]);
+    setWholeTextKeys([]);
   }
 
   /**
@@ -1703,151 +1727,188 @@ export function DtContentPageDrawer(props: {
                       </dl>
                     </section>
 
-                    <section className="grid gap-2.5 rounded-dt border border-sbkm-navy/10 bg-white p-4 dark:border-white/10 dark:bg-white/[0.05]">
+                    {/* One card for both kinds of things to settle: the customer's questions first (they hold the run), then the open points. */}
+                    <section className="grid gap-3 rounded-dt border border-sbkm-navy/10 bg-white p-4 dark:border-white/10 dark:bg-white/[0.05]">
                       <h3 className={sectionTitleClass}>
-                        Offene Punkte
-                        <span className="tabular-nums">{findings.length}</span>
+                        Offene Punkte und Fragen
+                        <span className="tabular-nums">{findings.length + contentQuestionsCount(review)}</span>
                       </h3>
-                      {findings.length === 0 ? (
-                        <p className="text-sm text-sbkm-ink-600 dark:text-white/60">Keine offenen Punkte.</p>
-                      ) : (
-                        <ul className="grid gap-2.5">
-                          {findings.map((f, i) => (
-                            <li
-                              key={`${f.title}-${i}`}
-                              className={cn(
-                                "grid gap-1.5 rounded-xl border p-3",
-                                chosenNow.includes(findingKey(f))
-                                  ? "border-emerald-400 bg-emerald-50/70 dark:border-emerald-400/50 dark:bg-emerald-500/10"
-                                  : "border-sbkm-navy/8 bg-sbkm-navy/[0.02] dark:border-white/8 dark:bg-white/[0.03]",
-                              )}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <p className="text-sm font-semibold leading-snug text-sbkm-navy dark:text-white">
-                                  {f.title}
-                                </p>
-                                <span
-                                  className={cn(
-                                    "shrink-0 rounded-pill px-2 py-0.5 text-[10px] font-bold",
-                                    severityClass(f.severity),
-                                  )}
-                                >
-                                  {f.severity_label}
-                                </span>
-                              </div>
-                              <p className="text-xs leading-relaxed text-sbkm-ink-600 dark:text-white/65">{f.problem}</p>
-                              {f.proposal ? (
-                                <p className="text-xs leading-relaxed text-sbkm-navy dark:text-white/85">
-                                  <span className="font-semibold">Vorschlag: </span>
-                                  {f.proposal}
-                                </p>
-                              ) : null}
-                              {review.html && review.public.state !== "laeuft" ? (
-                                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                  {f.proposal && (findingTargets.get(findingKey(f))?.length ?? 0) > 0 ? (
+
+                      <DtContentQuestionsPanel
+                        embedded
+                        organisationId={organisationId}
+                        pageBase={base ?? ""}
+                        review={review}
+                        disabled={Boolean(busy) || Boolean(jobId)}
+                        onReview={(next, nextJob) => {
+                          setReview(next);
+                          if (nextJob) setJobId(nextJob);
+                          onChangedRef.current();
+                        }}
+                      />
+
+                      {/* Its own box, so the sticky „Jetzt umsetzen“ bar stays with the open points. */}
+                      <div className="grid gap-2.5 border-t border-sbkm-navy/10 pt-3 dark:border-white/10">
+                        <h4 className={contentSubTitleClass}>
+                          Offene Punkte
+                          <span className="tabular-nums">{findings.length}</span>
+                        </h4>
+                        {findings.length === 0 ? (
+                          <p className="text-sm text-sbkm-ink-600 dark:text-white/60">Keine offenen Punkte.</p>
+                        ) : (
+                          <ul className="grid gap-2.5">
+                            {findings.map((f, i) => (
+                              <li
+                                key={`${f.title}-${i}`}
+                                className={cn(
+                                  "grid gap-1.5 rounded-xl border p-3",
+                                  chosenNow.includes(findingKey(f))
+                                    ? "border-emerald-400 bg-emerald-50/70 dark:border-emerald-400/50 dark:bg-emerald-500/10"
+                                    : "border-sbkm-navy/8 bg-sbkm-navy/[0.02] dark:border-white/8 dark:bg-white/[0.03]",
+                                )}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-sm font-semibold leading-snug text-sbkm-navy dark:text-white">
+                                    {f.title}
+                                  </p>
+                                  <span
+                                    className={cn(
+                                      "shrink-0 rounded-pill px-2 py-0.5 text-[10px] font-bold",
+                                      severityClass(f.severity),
+                                    )}
+                                  >
+                                    {f.severity_label}
+                                  </span>
+                                </div>
+                                <p className="text-xs leading-relaxed text-sbkm-ink-600 dark:text-white/65">{f.problem}</p>
+                                {f.proposal ? (
+                                  <p className="text-xs leading-relaxed text-sbkm-navy dark:text-white/85">
+                                    <span className="font-semibold">Vorschlag: </span>
+                                    {f.proposal}
+                                  </p>
+                                ) : null}
+                                {review.html && review.public.state !== "laeuft" ? (
+                                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                    {f.proposal && (findingTargets.get(findingKey(f))?.length ?? 0) > 0 ? (
+                                      <button
+                                        type="button"
+                                        className={cn(
+                                          findingButtonClass,
+                                          chosenNow.includes(findingKey(f)) &&
+                                            "border-emerald-500 bg-emerald-50 text-emerald-800 hover:border-emerald-600 dark:border-emerald-400/60 dark:bg-emerald-500/15 dark:text-emerald-200",
+                                        )}
+                                        disabled={Boolean(busy) || Boolean(jobId)}
+                                        aria-pressed={chosenNow.includes(findingKey(f))}
+                                        onClick={() => toggleChosen(f)}
+                                        title="Vormerken. Alle vorgemerkten Vorschläge werden mit „Jetzt umsetzen“ gemeinsam umgesetzt."
+                                      >
+                                        {chosenNow.includes(findingKey(f)) ? "✓ Vorschlag übernommen" : "Vorschlag übernehmen"}
+                                        {wholeTextKeys.includes(findingKey(f)) ? " (ganzer Text)" : ""}
+                                      </button>
+                                    ) : f.proposal ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className={findingButtonClass}
+                                          disabled={Boolean(busy) || Boolean(jobId)}
+                                          onClick={() => startRevise(f, "proposal")}
+                                          title="Der Abschnitt ist nicht eindeutig: hier einzeln mit Abschnittswahl umsetzen."
+                                        >
+                                          Vorschlag umsetzen
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={findingButtonClass}
+                                          disabled={Boolean(busy) || Boolean(jobId)}
+                                          onClick={() => {
+                                            const key = findingKey(f);
+                                            setWholeTextKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+                                            setChosen((prev) => (prev.includes(key) ? prev : [...prev, key]));
+                                          }}
+                                          title="Der Punkt betrifft keinen einzelnen Abschnitt: der Vorschlag wird in allen Abschnitten des Textes umgesetzt, einzeln und der Reihe nach (ein KI-Aufruf je Abschnitt)."
+                                        >
+                                          Im ganzen Text umsetzen
+                                        </button>
+                                      </>
+                                    ) : null}
                                     <button
                                       type="button"
-                                      className={cn(
-                                        findingButtonClass,
-                                        chosenNow.includes(findingKey(f)) &&
-                                          "border-emerald-500 bg-emerald-50 text-emerald-800 hover:border-emerald-600 dark:border-emerald-400/60 dark:bg-emerald-500/15 dark:text-emerald-200",
-                                      )}
+                                      className={findingButtonClass}
                                       disabled={Boolean(busy) || Boolean(jobId)}
-                                      aria-pressed={chosenNow.includes(findingKey(f))}
-                                      onClick={() => toggleChosen(f)}
-                                      title="Vormerken. Alle vorgemerkten Vorschläge werden mit „Jetzt umsetzen“ gemeinsam umgesetzt."
+                                      onClick={() => startRevise(f, "info")}
                                     >
-                                      {chosenNow.includes(findingKey(f)) ? "✓ Vorschlag übernommen" : "Vorschlag übernehmen"}
-                                      {wholeTextKeys.includes(findingKey(f)) ? " (ganzer Text)" : ""}
+                                      Eigene Angabe
                                     </button>
-                                  ) : f.proposal ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        className={findingButtonClass}
-                                        disabled={Boolean(busy) || Boolean(jobId)}
-                                        onClick={() => startRevise(f, "proposal")}
-                                        title="Der Abschnitt ist nicht eindeutig: hier einzeln mit Abschnittswahl umsetzen."
-                                      >
-                                        Vorschlag umsetzen
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className={findingButtonClass}
-                                        disabled={Boolean(busy) || Boolean(jobId)}
-                                        onClick={() => {
-                                          const key = findingKey(f);
-                                          setWholeTextKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
-                                          setChosen((prev) => (prev.includes(key) ? prev : [...prev, key]));
-                                        }}
-                                        title="Der Punkt betrifft keinen einzelnen Abschnitt: der Vorschlag wird in allen Abschnitten des Textes umgesetzt, einzeln und der Reihe nach (ein KI-Aufruf je Abschnitt)."
-                                      >
-                                        Im ganzen Text umsetzen
-                                      </button>
-                                    </>
-                                  ) : null}
+                                    <button
+                                      type="button"
+                                      className={cn(findingButtonClass, "border-yellow-400 bg-yellow-300 font-bold tracking-wide text-sbkm-navy hover:border-yellow-500 dark:border-yellow-400 dark:bg-yellow-300 dark:text-sbkm-navy")}
+                                      disabled={Boolean(busy) || Boolean(jobId)}
+                                      onClick={() => void markKundePrueft(f)}
+                                      title="Der Kunde prüft diesen Punkt: Die Stelle bleibt im Text und wird fett als „KUNDE PRÜFT“ markiert, auch im Export."
+                                    >
+                                      KUNDE PRÜFT
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={findingButtonClass}
+                                      disabled={Boolean(busy) || Boolean(jobId)}
+                                      onClick={() => void dismissOpenPoint(f)}
+                                      title="Der Text bleibt, wie er ist. Der Punkt verschwindet und wird bei einem erneuten Lauf nicht wieder gemeldet."
+                                    >
+                                      So lassen
+                                    </button>
+                                  </div>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {chosenNow.length > 0 || applying || choosableKeys.length > 0 ? (
+                          <div className="sticky bottom-0 grid gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 p-3 dark:border-emerald-400/50 dark:bg-emerald-950">
+                            <p className="text-xs text-emerald-900 dark:text-emerald-100">
+                              {applying
+                                ? `Wird umgesetzt … Abschnitt ${Math.min(applying.done + 1, applying.total)} von ${applying.total}`
+                                : chosenNow.length > 0
+                                  ? `${chosenNow.length} ${chosenNow.length === 1 ? "Vorschlag" : "Vorschläge"} vorgemerkt. Mehrere Punkte im selben Abschnitt werden zusammen umgesetzt. Was die Prüfung nicht besteht, bleibt offen.`
+                                  : `${choosableKeys.length} ${choosableKeys.length === 1 ? "Vorschlag kann" : "Vorschläge können"} übernommen werden. Umgesetzt wird erst mit „Jetzt umsetzen“.`}
+                            </p>
+                            {!applying && (choosableKeys.length > 0 || chosenNow.length > 0) ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                {!allChosen ? (
                                   <button
                                     type="button"
-                                    className={findingButtonClass}
+                                    className="rounded-pill border border-emerald-600 bg-white px-4 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-400/60 dark:bg-emerald-900 dark:text-emerald-100 dark:hover:bg-emerald-800"
                                     disabled={Boolean(busy) || Boolean(jobId)}
-                                    onClick={() => startRevise(f, "info")}
+                                    onClick={chooseAllProposals}
+                                    title="Merkt bei jedem offenen Punkt mit eindeutigem Abschnitt „Vorschlag übernehmen“ vor. Umgesetzt wird erst mit „Jetzt umsetzen“."
                                   >
-                                    Eigene Angabe
+                                    Alle Vorschläge übernehmen
                                   </button>
+                                ) : null}
+                                {chosenNow.length > 0 ? (
                                   <button
                                     type="button"
-                                    className={cn(findingButtonClass, "border-yellow-400 bg-yellow-300 font-bold tracking-wide text-sbkm-navy hover:border-yellow-500 dark:border-yellow-400 dark:bg-yellow-300 dark:text-sbkm-navy")}
+                                    className="text-xs font-semibold text-emerald-800 underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-emerald-200"
                                     disabled={Boolean(busy) || Boolean(jobId)}
-                                    onClick={() => void markKundePrueft(f)}
-                                    title="Der Kunde prüft diesen Punkt: Die Stelle bleibt im Text und wird fett als „KUNDE PRÜFT“ markiert, auch im Export."
+                                    onClick={clearChosen}
                                   >
-                                    KUNDE PRÜFT
+                                    Auswahl aufheben
                                   </button>
-                                  <button
-                                    type="button"
-                                    className={findingButtonClass}
-                                    disabled={Boolean(busy) || Boolean(jobId)}
-                                    onClick={() => void dismissOpenPoint(f)}
-                                    title="Der Text bleibt, wie er ist. Der Punkt verschwindet und wird bei einem erneuten Lauf nicht wieder gemeldet."
-                                  >
-                                    So lassen
-                                  </button>
-                                </div>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {chosenNow.length > 0 || applying ? (
-                        <div className="sticky bottom-0 grid gap-1.5 rounded-xl border border-emerald-400 bg-emerald-50 p-3 dark:border-emerald-400/50 dark:bg-emerald-950">
-                          <p className="text-xs text-emerald-900 dark:text-emerald-100">
-                            {applying
-                              ? `Wird umgesetzt … Abschnitt ${Math.min(applying.done + 1, applying.total)} von ${applying.total}`
-                              : `${chosenNow.length} ${chosenNow.length === 1 ? "Vorschlag" : "Vorschläge"} vorgemerkt. Mehrere Punkte im selben Abschnitt werden zusammen umgesetzt. Was die Prüfung nicht besteht, bleibt offen.`}
-                          </p>
-                          <button
-                            type="button"
-                            className="rounded-pill bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                            disabled={Boolean(busy) || Boolean(jobId) || chosenNow.length === 0}
-                            onClick={() => void applyChosen()}
-                          >
-                            {applying ? "Wird umgesetzt …" : "Jetzt umsetzen"}
-                          </button>
-                        </div>
-                      ) : null}
+                                ) : null}
+                              </div>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="rounded-pill bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              disabled={Boolean(busy) || Boolean(jobId) || chosenNow.length === 0}
+                              onClick={() => void applyChosen()}
+                            >
+                              {applying ? "Wird umgesetzt …" : "Jetzt umsetzen"}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
                     </section>
-
-                    <DtContentQuestionsPanel
-                      organisationId={organisationId}
-                      pageBase={base ?? ""}
-                      review={review}
-                      disabled={Boolean(busy) || Boolean(jobId)}
-                      onReview={(next, nextJob) => {
-                        setReview(next);
-                        if (nextJob) setJobId(nextJob);
-                        onChangedRef.current();
-                      }}
-                    />
 
                     {showFreshness(review) ? (
                       <section className="grid gap-2.5 rounded-dt border border-sbkm-navy/10 bg-white p-4 dark:border-white/10 dark:bg-white/[0.05]">
