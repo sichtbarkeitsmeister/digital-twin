@@ -6,8 +6,12 @@
  *      model writes a protocol; the code collects every URL the search or fetch returned
  *      (`inspectResearchBlocks`).
  *   2. Result (`aktualitaetWriteSpec`): a tool-forced call through `callContentTool` with the
- *      protocol and that URL list, without web tools. It returns the text, the changes with
- *      their source, questions for the customer and outdated Abschnitte.
+ *      protocol and that URL list, without web tools. It returns the changes with their source,
+ *      only the Abschnitte they change, questions for the customer and outdated Abschnitte.
+ *      Not the whole text: the code rebuilds it from the stored Abschnitte (step 3 below), so
+ *      a copy of every unchanged Abschnitt was output the answer paid for and never used. On a
+ *      page of 2,300 words that copy was about 10,000 tokens and the call ran into the time
+ *      limit twice (Seniorenbetreuung, „Ambulante Pflege“, 17.12.).
  *
  * The model's answer is a proposal. `normalizeAktualitaetOutput` enforces the rules in code:
  * a change counts only with a source from the research; only the Abschnitte a valid change
@@ -57,7 +61,11 @@ import type {
 } from "@/lib/dt/content/types";
 import { DT_WEB_RESEARCH_INSTRUCTIONS, inspectWebResearchBlocks } from "@/lib/dt/seo/web-research";
 
-/** Output budget of the result call: the whole text plus the lists, a little more than GEO. */
+/**
+ * Output budget of the result call: the lists plus the changed Abschnitte. Kept at the size it had
+ * when the call returned the whole text, so a model that still copies every Abschnitt is not cut
+ * off by max_tokens (the code ignores the unchanged copies).
+ */
 export const AKTUALITAET_MAX_TOKENS = 16_000;
 /** Output budget of the research call: the protocol only, the search results are input. */
 export const AKTUALITAET_RESEARCH_MAX_TOKENS = 8_000;
@@ -185,7 +193,7 @@ export function aktualitaetResearchPrompt(
 export const AKTUALITAET_TOOL: Anthropic.Tool = {
   name: "submit_aktualitaet",
   description:
-    "Ergebnis der Aktualitätsprüfung: der vollständige Text (geändert nur an belegten Stellen), jede geprüfte Aussage, die Änderungen mit Quelle, Fragen an den Kunden und veraltete Abschnitte.",
+    "Ergebnis der Aktualitätsprüfung: nur die geänderten Abschnitte (der übrige Text bleibt, wie er ist), jede geprüfte Aussage, die Änderungen mit Quelle, Fragen an den Kunden und veraltete Abschnitte.",
   input_schema: {
     type: "object",
     properties: {
@@ -193,7 +201,7 @@ export const AKTUALITAET_TOOL: Anthropic.Tool = {
       blocks: {
         ...BLOCKS_SCHEMA,
         description:
-          "Der komplette Text mit allen Abschnitten in der bisherigen Reihenfolge und mit den bisherigen ids. Nur Abschnitte, die in updates stehen, dürfen sich ändern, und nur an der genannten Stelle.",
+          "Nur die Abschnitte, an denen eine Änderung aus updates etwas ändert, jeder vollständig in der neuen Fassung mit seiner bisherigen id, Überschrift, Ebene und Rolle; geändert nur an der genannten Stelle. Leer ([]), wenn nichts geändert wird. Alle anderen Abschnitte gibst du nicht zurück: Die App übernimmt sie wörtlich.",
       },
       checked: {
         type: "array",
@@ -202,7 +210,7 @@ export const AKTUALITAET_TOOL: Anthropic.Tool = {
           type: "object",
           properties: {
             block_id: { type: "string", description: "id des Abschnitts." },
-            claim: { type: "string", description: "Die Aussage, wörtlich oder knapp." },
+            claim: { type: "string", description: "Die Aussage, knapp (höchstens etwa 12 Wörter)." },
             status: { type: "string", enum: [...AKTUALITAET_STATUSES] },
             source_url: { type: "string", description: "URL aus „Erlaubte Quellen“, die die Einstufung belegt; leer, wenn keine." },
           },
@@ -299,7 +307,7 @@ export function aktualitaetWriteSpec(
       [
         "## Auftrag in diesem Aufruf: Ergebnis",
         `Die Recherche ist abgeschlossen; in diesem Aufruf gibt es keine Websuche. Rufe ${AKTUALITAET_TOOL.name} genau einmal auf:`,
-        "- blocks: der vollständige Text mit allen Abschnitten und ids, geändert nur an den Stellen aus updates.",
+        "- blocks: nur die Abschnitte, die eine Änderung aus updates betreffen, jeder vollständig in der neuen Fassung und mit seiner bisherigen id; leer, wenn nichts geändert wird. Den übrigen Text schreibst du nicht ab: Die App übernimmt ihn wörtlich.",
         "- checked: jede zeitkritische Aussage mit Einstufung (aktuell, aktualisiert, frage, abschnitt_veraltet) und der belegenden URL.",
         "- updates: jede Änderung mit block_id, old_text (wörtlich), new_text, reason, source_url (aus „Erlaubte Quellen“) und source_title.",
         "- questions: nur Kundenangaben, die laut einer Quelle aus „Erlaubte Quellen“ nicht mehr stimmen, als Frage an den Kunden (kind „outdated“), mit source_url, block_id und dem Satz. Keine Routinefragen ohne solchen Hinweis, keine Vorschläge, keine Fragen zur Schreibweise.",
