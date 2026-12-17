@@ -12,6 +12,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import {
   EMPTY_CONTENT_FRESHNESS,
   aktualitaetProgressLabel,
+  aktualitaetResearchDue,
   emptyAktualitaetProgress,
   freshnessSectionFindings,
   freshnessSendBackLine,
@@ -659,6 +660,10 @@ console.log("send-back: ok");
   assert.deepEqual(readAktualitaetProgress({ blocks: [] }, key), emptyAktualitaetProgress(key), "a finished output is no progress");
   assert.equal(aktualitaetProgressLabel(stored), "Websuche fertig, 2 Quellen – Ergebnis folgt");
   assert.equal(aktualitaetProgressLabel(emptyAktualitaetProgress(key)), null);
+  assert.equal(aktualitaetResearchDue(stored), false, "saved research: only the result call is left");
+  assert.equal(aktualitaetResearchDue(emptyAktualitaetProgress(key)), true, "research failed before: it runs again");
+  assert.equal(aktualitaetResearchDue({ blocks: [] }), true, "a finished output: a rerun researches again");
+  assert.equal(aktualitaetResearchDue(null), true);
 
   assert.equal(estimateWebSearchCostEur(10, 1), 0.1, "10 $ per 1,000 searches");
   assert.equal(estimateWebSearchCostEur(DT_WEB_SEARCH_MAX_USES, 0.92), 0.092);

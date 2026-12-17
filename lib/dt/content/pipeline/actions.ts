@@ -31,6 +31,7 @@ import { CONTENT_MAX_BLOCK_HTML, ContentBlockSizeError, htmlToMarkdown, replaceB
 import {
   CONTENT_SKIPPED_RERUN_MESSAGE,
   contentDbErrorMessage,
+  isMissingStopReasonColumnError,
   loadContentSteps,
   rerunStepFor,
   resetContentStepsFrom,
@@ -189,11 +190,13 @@ export async function startContentRun(
     }
   }
 
-  await service
-    .from("dt_content_steps")
-    .update({ status: "pending", error: null })
-    .eq("page_id", page.id)
-    .in("status", ["error", "running"]);
+  // The stop reason goes too: a step that failed at the time limit gets its one repetition anew
+  // (`stepTimedOutBefore`); with „timeout“ left on the pending row, its first time-out was final.
+  const resetSteps = (patch: Record<string, unknown>) =>
+    service.from("dt_content_steps").update(patch).eq("page_id", page.id).in("status", ["error", "running"]);
+  const { error: resetError } = await resetSteps({ status: "pending", error: null, stop_reason: null });
+  // Migration 20261111 not run: no stop_reason column, the rows go back as before.
+  if (resetError && isMissingStopReasonColumnError(resetError)) await resetSteps({ status: "pending", error: null });
   const started = await (deps.enqueue ?? enqueuePageJob)(service, page, userId);
   return started.ok && warning ? { ...started, warning } : started;
 }

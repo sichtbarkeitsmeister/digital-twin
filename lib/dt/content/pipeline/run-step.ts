@@ -185,11 +185,16 @@ const ANSWERS_MIN_MS = 60_000;
 /** A second attempt inside one step (Vermenschlichung) needs this much of the budget left. */
 const MIN_RETRY_MS = 60_000;
 const DEFAULT_STEP_TIMEOUT_MS = 240_000;
-/** The Aktualitätsprüfung's web research may use this much of a tick; the result call needs the rest. */
-const AKTUALITAET_RESEARCH_MAX_MS = 150_000;
 /**
- * The result call writes the whole text (like GEO). With less budget than this left after the
- * research, it waits for the next tick; the research is saved and not paid twice.
+ * The Aktualitätsprüfung's web research may use nearly the whole tick: the job handler starts it
+ * only with `FULL_TEXT_STEP_MS` left, so it gets 185–210 s. With 150 s it ran into the time limit
+ * on long pages with many legal figures (Seniorenbetreuung, „Ambulante Pflege“, 15.12. and 17.12.):
+ * one research answer took about 65 s to over 150 s. The result call then follows in the next tick.
+ */
+const AKTUALITAET_RESEARCH_MAX_MS = 210_000;
+/**
+ * The result call returns the changes and the Abschnitte they touch. With less budget than this
+ * left after the research, it waits for the next tick; the research is saved and not paid twice.
  */
 const AKTUALITAET_WRITE_MIN_MS = 100_000;
 /**
