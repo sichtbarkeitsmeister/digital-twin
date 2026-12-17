@@ -9,9 +9,12 @@
  *      protocol and that URL list, without web tools. It returns the changes with their source,
  *      only the Abschnitte they change, questions for the customer and outdated Abschnitte.
  *      Not the whole text: the code rebuilds it from the stored Abschnitte (step 3 below), so
- *      a copy of every unchanged Abschnitt was output the answer paid for and never used. On a
- *      page of 2,300 words that copy was about 10,000 tokens and the call ran into the time
- *      limit twice (Seniorenbetreuung, „Ambulante Pflege“, 17.12.).
+ *      a copy of every unchanged Abschnitt was output the answer paid for and never used (about
+ *      10,000 tokens on a page of 2,300 words).
+ *
+ * The research is the long part: one answer with up to ten searches took about 65 s to over 150 s.
+ * It gets a nearly full worker tick (`run-step.ts`, `content-page.ts`) and is saved before the
+ * result call, which then may run in the next tick.
  *
  * The model's answer is a proposal. `normalizeAktualitaetOutput` enforces the rules in code:
  * a change counts only with a source from the research; only the Abschnitte a valid change

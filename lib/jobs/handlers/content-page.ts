@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { aktualitaetResearchDue } from "@/lib/dt/content/freshness";
 import { interruptedStepMessage } from "@/lib/dt/content/job-state";
 import { CONTENT_STOP_REASON_TIMEOUT, CONTENT_TIMEOUT_FINAL_MESSAGE, ContentLlmError } from "@/lib/dt/content/pipeline/llm";
 import { pageHasExistingText } from "@/lib/dt/content/pipeline/existing-inventory";
@@ -249,8 +250,10 @@ export async function runContentPageSteps(input: {
       const skip = skipsContentStep(page.skip_steps, next, steps.find((s) => s.step === next));
 
       // Watermark Entfernung works in chunks and resumes where it stopped, so a short remainder is
-      // enough for it. The Aktualitätsprüfung is long: web research plus the whole text; when the
-      // budget runs out between the two it hands back `partial` and resumes with its saved research.
+      // enough for it. The Aktualitätsprüfung's web research alone can take most of a tick (one
+      // answer with up to ten searches took about 65 s to over 150 s), so it starts only with a nearly
+      // full tick; when too little is left after it, the step hands back `partial` and its result
+      // call runs in the next tick with the saved research (`LONG_STEP_MS`).
       // Faktencheck and Endabnahme write no text, but their lists can be as long (LONG_CHECK_STEPS).
       let budget: number | undefined;
       if (skip) {
@@ -272,6 +275,8 @@ export async function runContentPageSteps(input: {
               : def?.step === CONTENT_STEP_ANALYSE && pageHasExistingText(page)
                 ? // With the inventory of the existing text the Analyse writes about as much as a page text.
                   FULL_TEXT_STEP_MS
+              : def?.step === CONTENT_STEP_AKTUALITAET && aktualitaetResearchDue(steps.find((s) => s.step === next)?.output)
+                ? FULL_TEXT_STEP_MS
               : def?.writesText && def.step !== CONTENT_STEP_AKTUALITAET
               ? FULL_TEXT_STEP_MS
               : def?.step === CONTENT_STEP_AKTUALITAET || (def != null && LONG_CHECK_STEPS.has(def.step))

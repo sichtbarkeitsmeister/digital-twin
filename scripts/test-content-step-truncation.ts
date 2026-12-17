@@ -23,12 +23,13 @@ import {
   callContentTool,
   contentModelOutputLimit,
 } from "../lib/dt/content/pipeline/llm";
-import { EMPTY_CONTENT_FRESHNESS } from "../lib/dt/content/freshness";
+import { EMPTY_CONTENT_FRESHNESS, emptyAktualitaetProgress } from "../lib/dt/content/freshness";
+import { startContentRun, type enqueuePageJob } from "../lib/dt/content/pipeline/actions";
 import { TEXT_STEP_MAX_TOKENS, TEXT_TOOL_SCHEMA, contentStepSpec, type ContentPipelineContext } from "../lib/dt/content/pipeline/prompts";
 import { stepFailureDetail, type StepOutcome } from "../lib/dt/content/pipeline/run-step";
 import { CONTENT_STEPS } from "../lib/dt/content/pipeline/steps";
 import { contentStepLogLine, contentStopReasonLabel } from "../lib/dt/content/presentation";
-import type { ContentStepRow } from "../lib/dt/content/store";
+import type { ContentPageRow, ContentStepRow } from "../lib/dt/content/store";
 import { DEFAULT_CONTENT_TYPE_PROMPTS } from "../lib/dt/content/type-prompts";
 import { FULL_TEXT_STEP_MS, runContentPageSteps, stepTimedOutBefore } from "../lib/jobs/handlers/content-page";
 import { stepBudgetMs } from "../lib/jobs/schedule";
@@ -209,8 +210,82 @@ async function main() {
     assert.equal(CONTENT_TIMEOUT_MAX_RETRIES, 1);
     assert.equal(stepTimedOutBefore(seoRow()), false, "started again by hand, the step gets its one repetition anew");
     assert.equal(stepTimedOutBefore({ status: "pending", error: "Die KI ist gerade ausgelastet.", stop_reason: null }), false, "overload is not a time-out");
+
+    // „Weiterlaufen lassen“ (`startContentRun`) puts the row back to pending without the old stop
+    // reason: its first time-out is repeated once more, not final at once (17.12.).
+    const enqueue: typeof enqueuePageJob = async () => ({ ok: true, jobId: JOB_ID });
+    const stopped = db.rows("dt_content_pages")[0] as unknown as ContentPageRow;
+    assert.deepEqual(await startContentRun(db.service, { ...stopped }, "u1", true, { enqueue }), { ok: true, jobId: JOB_ID });
+    assert.deepEqual([seoRow().status, seoRow().error, seoRow().stop_reason], ["pending", null, null]);
+    assert.equal(stepTimedOutBefore(seoRow()), false);
+    Object.assign(db.rows("dt_content_pages")[0]!, { state: "laeuft", job_id: JOB_ID }); // what the queued job does
+    assert.deepEqual(await tick(), { ok: false, error: CONTENT_TIMEOUT_MESSAGE, retryable: true }, "after the restart: one repetition");
+    assert.deepEqual(await tick(), { ok: false, error: CONTENT_TIMEOUT_FINAL_MESSAGE, retryable: false }, "then final");
+    assert.equal(calls, 4);
+
+    // Without migration 20261111 (no stop_reason column) the start resets the rows as before.
+    const patches: Array<Record<string, unknown>> = [];
+    const noStopReason = {
+      from: () => ({
+        update: (patch: Record<string, unknown>) => ({
+          eq: () => ({
+            in: async () => {
+              patches.push(patch);
+              return { error: "stop_reason" in patch ? { code: "PGRST204", message: "Could not find the 'stop_reason' column of 'dt_content_steps'" } : null };
+            },
+          }),
+        }),
+      }),
+    } as never;
+    assert.deepEqual(await startContentRun(noStopReason, { ...stopped }, "u1", true, { enqueue }), { ok: true, jobId: JOB_ID });
+    assert.deepEqual(patches, [{ status: "pending", error: null, stop_reason: null }, { status: "pending", error: null }]);
   }
   console.log("one repetition after the time limit: ok");
+
+  // The Aktualitätsprüfung's web research starts only with a nearly full tick; its result call,
+  // with the research saved, starts with the usual LONG_STEP_MS.
+  {
+    const ORG = "11111111-1111-4111-8111-111111111111";
+    const PAGE_ID = "44444444-4444-4444-8444-444444444444";
+    const JOB_ID = "55555555-5555-4555-8555-555555555555";
+    const page = {
+      id: PAGE_ID, organisation_id: ORG, slug: "ambulante-pflege", name: "Ambulante Pflege", source: "structure", source_url: null, state: "laeuft", step: 4,
+      job_id: JOB_ID, skip_steps: [], question_stop: { handled: [] }, notes: [], findings: [], cost_eur: 0, freshness: EMPTY_CONTENT_FRESHNESS,
+    };
+    const row = (step: number, status: string, output: unknown) => ({ page_id: PAGE_ID, organisation_id: ORG, step, name: `Schritt ${step}`, status, output });
+    const db = new FakeDb({
+      dt_content_pages: [page],
+      dt_content_steps: [
+        row(1, "done", { page_facts: { facts: [], conversations: 0 } }),
+        row(2, "done", {}),
+        row(3, "done", {}),
+        row(4, "done", {}),
+        row(5, "pending", null),
+      ],
+    });
+    const budgets: Array<number | undefined> = [];
+    const runStep: typeof import("../lib/dt/content/pipeline/run-step").runContentStep = async (_service, _page, _steps, step, budget) => {
+      budgets.push(budget);
+      return { step, halted: true, model: "m", costEur: 0 };
+    };
+    const tick = (leftMs: number) =>
+      runContentPageSteps({ service: db.service, job: { id: JOB_ID, attempts: 0, max_attempts: 3 }, pageId: PAGE_ID, deadline: Date.now() + leftMs, runners: { runStep } });
+
+    assert.deepEqual(await tick(190_000), { ok: true, reschedule: true, result: { step: 5, deferred: true } }, "research ahead: 190 s left is too little");
+    assert.deepEqual(budgets, []);
+    await tick(240_000);
+    assert.ok(budgets[0]! >= 185_000, `a full tick: ${budgets[0]} ms for research and saving`);
+
+    const stepFive = db.rows("dt_content_steps").find((r) => r.step === 5)!;
+    stepFive.output = { ...emptyAktualitaetProgress("text"), research: { text: "Protokoll", sources: [] } };
+    await tick(160_000);
+    assert.equal(budgets.length, 2, "research saved: the result call starts with 160 s left");
+    assert.ok(budgets[1]! >= 135_000 && budgets[1]! <= 145_000);
+
+    stepFive.output = { blocks: [] };
+    assert.deepEqual(await tick(190_000), { ok: true, reschedule: true, result: { step: 5, deferred: true } }, "a finished output: a rerun researches again");
+  }
+  console.log("Aktualitätsprüfung research budget: ok");
 
   // The step log line of the page window.
   assert.equal(contentStepLogLine({ output_tokens: 6_412, stop_reason: "tool_use" }), "6.412 Ausgabe-Tokens · vollständig (tool_use)");

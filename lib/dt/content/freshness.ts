@@ -295,6 +295,17 @@ export function readAktualitaetProgress(raw: unknown, textKey: string): Aktualit
   };
 }
 
+/**
+ * Does the Aktualitätsprüfung still have its web research ahead? False only while its row holds
+ * finished research that waits for the result call. The job handler gives the research a nearly
+ * full tick (`content-page.ts`); that the research belongs to the current text is checked when
+ * the step runs (`readAktualitaetProgress`).
+ */
+export function aktualitaetResearchDue(raw: unknown): boolean {
+  const r = rec(raw);
+  return !(r.version === 1 && r.phase === "research" && r.research);
+}
+
 /** Status line suffix while the step waits for its result call; null for any other output. */
 export function aktualitaetProgressLabel(raw: unknown): string | null {
   const r = rec(raw);
