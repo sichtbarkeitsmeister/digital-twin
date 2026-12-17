@@ -349,6 +349,39 @@ const original = (id: string) => blocks.find((b) => b.id === id)!;
   );
   assert.deepEqual(byId(sneaky, "foerderung"), original("foerderung"), "an extra rewrite in the same block undoes the whole block");
   assert.equal(sneaky.findings[0]?.title, "Textstelle nicht gefunden");
+
+  // The result call returns only the changed Abschnitte now: the same check works with just that one.
+  const onlyChanged = normalizeAktualitaetOutput(
+    { blocks: [{ ...original("foerderung"), html: "<p>Die KfW zahlt aktuell <strong>bis zu 23.500 €</strong> Zuschuss. Mehr unter [LINK: Förderung].</p>" }], updates: [spanning] },
+    context(),
+    research,
+  );
+  assert.match(byId(onlyChanged, "foerderung").html, /23\.500 €/, "the changed Abschnitt alone is enough for a passage that spans emphasis");
+  assert.deepEqual(
+    onlyChanged.blocks.map((b) => b.id),
+    blocks.map((b) => b.id),
+    "every Abschnitt the model did not return comes from the stored text, in its order",
+  );
+  for (const b of blocks.filter((b) => b.id !== "foerderung")) assert.deepEqual(byId(onlyChanged, b.id), b, `„${b.id}“ stays as stored`);
+}
+
+{
+  // No Abschnitt in the answer at all: a verbatim change still lands, the rest is the stored text.
+  const out = normalizeAktualitaetOutput(
+    {
+      blocks: [],
+      updates: [{ block_id: "foerderung", old_text: "bis zu 21.000 €", new_text: "bis zu 23.500 €", reason: "Höchstbetrag 2026", source_url: KFW, source_title: "KfW" }],
+    },
+    context(),
+    research,
+  );
+  assert.match(byId(out, "foerderung").html, /bis zu 23\.500 €/, "a verbatim change needs no copy of the Abschnitt");
+  assert.equal(out.blocks.length, blocks.length, "no Abschnitt goes missing when the model returns none");
+  assert.equal(out.updates.length, 1);
+  assert.equal(out.findings.length, 0);
+
+  const nothing = normalizeAktualitaetOutput({ blocks: [], updates: [] }, context(), research);
+  assert.deepEqual(nothing.blocks, blocks, "no change, no Abschnitt: the text stays as it is");
 }
 
 {
@@ -492,6 +525,13 @@ console.log("research: ok");
   assert.match(spec.user, /## Erlaubte Quellen[\s\S]*KfW Heizungsförderung – https:\/\/www\.kfw\.de\/foerderung\/heizung\//);
   assert.match(spec.user, /Anbieterfakten/, "the result call knows the customer facts to leave them alone");
   assert.match(spec.user, /keine Websuche/);
+  // Not the whole text again: a copy of 2,300 words ran into the time limit (17.12.).
+  assert.match(spec.user, /blocks: nur die Abschnitte, die eine Änderung aus updates betreffen/);
+  assert.doesNotMatch(spec.user, /vollständige Text mit allen Abschnitten/);
+  const blocksDescription = (AKTUALITAET_TOOL.input_schema as { properties: { blocks: { description: string } } }).properties.blocks.description;
+  assert.match(blocksDescription, /^Nur die Abschnitte/);
+  assert.match(blocksDescription, /Leer \(\[\]\), wenn nichts geändert wird/);
+  assert.doesNotMatch(AKTUALITAET_TOOL.description ?? "", /vollständige Text/);
   const required = (AKTUALITAET_TOOL.input_schema as { required: string[] }).required;
   assert.deepEqual(required, ["title", "meta_description", "blocks", "checked", "updates", "questions", "outdated_sections"]);
   assert.equal((spec.normalize({ blocks }, context()) as AktualitaetOutput).research.sources, 2, "the spec normalises with its own research");
