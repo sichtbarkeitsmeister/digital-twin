@@ -71,6 +71,18 @@ export function shouldStartNewChatOnAgentSwitch(input: {
   return input.hasActiveChat;
 }
 
+/**
+ * Each avatar keeps its own history: the chat list only shows chats of the
+ * selected agent. Without a selection (no agents loaded yet) nothing is hidden.
+ */
+export function filterChatsForAgent<T extends { agent_id: string }>(
+  chats: T[],
+  agentId: string | null | undefined,
+): T[] {
+  if (!agentId) return chats;
+  return chats.filter((chat) => chat.agent_id === agentId);
+}
+
 /** The last-chat pointer is stored per area, based on the chat's own mode. */
 export function isSeoModeChat(mode: DtChatMode | null | undefined): boolean {
   return mode === "seo";

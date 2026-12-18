@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 import {
+  filterChatsForAgent,
   resolveChatModeForCreate,
   resolveDefaultAgentId,
   shouldStartNewChatOnAgentSwitch,
@@ -148,8 +149,30 @@ function testCustomerAgentVisibility() {
   console.log("customer agent visibility: ok");
 }
 
+function testChatListPerAgent() {
+  const chats = [
+    { id: "c1", agent_id: "peter" },
+    { id: "c2", agent_id: "benno" },
+    { id: "c3", agent_id: "peter" },
+  ];
+
+  // Each avatar only sees its own chats.
+  assert.deepEqual(
+    filterChatsForAgent(chats, "peter").map((c) => c.id),
+    ["c1", "c3"],
+  );
+  assert.deepEqual(filterChatsForAgent(chats, "benno").map((c) => c.id), ["c2"]);
+  assert.deepEqual(filterChatsForAgent(chats, "advisor"), []);
+
+  // No avatar selected yet (agents still loading) → nothing is hidden.
+  assert.equal(filterChatsForAgent(chats, "").length, 3);
+  assert.equal(filterChatsForAgent(chats, null).length, 3);
+  console.log("chat list per agent: ok");
+}
+
 testSeoWorkspaceKeepsTwins();
 testCustomerAgentVisibility();
+testChatListPerAgent();
 testAdvisorStaysOutOfNormalChat();
 testChatModeForCreate();
 testAgentSwitchStartsNewChat();

@@ -24,6 +24,8 @@ const querySchema = z.object({
     .optional()
     .transform((v) => v === "1" || v === "true"),
   owner: z.string().uuid().optional(),
+  /** Only chats of this avatar (the sidebar lists chats per avatar). */
+  agent: z.string().uuid().optional(),
   /** @deprecated use scope=mine */
   mine: z
     .string()
@@ -57,6 +59,7 @@ export async function GET(req: Request) {
     includeArchived: url.searchParams.get("archived") ?? undefined,
     oversight: url.searchParams.get("oversight") ?? undefined,
     owner: url.searchParams.get("owner") ?? undefined,
+    agent: url.searchParams.get("agent") ?? undefined,
     mine: url.searchParams.get("mine") ?? undefined,
   });
 
@@ -129,6 +132,10 @@ export async function GET(req: Request) {
     chatsQuery = chatsQuery.is("archived_at", null);
   }
 
+  if (parsed.data.agent) {
+    chatsQuery = chatsQuery.eq("agent_id", parsed.data.agent);
+  }
+
   const { data: titleHits } = await chatsQuery;
 
   let msgQuery = auth.supabase
@@ -172,6 +179,10 @@ export async function GET(req: Request) {
 
   if (!parsed.data.includeArchived) {
     msgQuery = msgQuery.is("dt_chats.archived_at", null);
+  }
+
+  if (parsed.data.agent) {
+    msgQuery = msgQuery.eq("dt_chats.agent_id", parsed.data.agent);
   }
 
   const { data: messageHits } = await msgQuery;
