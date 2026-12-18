@@ -65,6 +65,7 @@ import {
 } from "@/lib/dt/seo/chat-task-proposals";
 import { filterAgentsHiddenFromOrgMembers } from "@/lib/dt/agents/seo-advisor";
 import {
+  filterChatsForAgent,
   isSeoModeChat,
   resolveChatModeForCreate,
   resolveDefaultAgentId,
@@ -222,6 +223,12 @@ export function DtChatShell(props: {
   const activeChat = useMemo(
     () => chats.find((c) => c.id === selectedChatId) ?? null,
     [chats, selectedChatId],
+  );
+
+  // The sidebar only lists chats of the avatar that is selected above.
+  const agentChats = useMemo(
+    () => filterChatsForAgent(chats, selectedAgentId),
+    [chats, selectedAgentId],
   );
 
   const isSeoChat = activeChat?.mode === "seo";
@@ -636,6 +643,8 @@ export function DtChatShell(props: {
           q,
         });
         if (props.seoMode) params.set("mode", "seo_workspace");
+        // Search stays inside the selected avatar's chats, like the list.
+        if (selectedAgentId) params.set("agent", selectedAgentId);
         if (isOrgScope) {
           params.set("oversight", "1");
           if (ownerFilterUserId) params.set("owner", ownerFilterUserId);
@@ -653,7 +662,7 @@ export function DtChatShell(props: {
     }, 320);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, selectedOrgId, showArchived, ghostMode, chatScope, props.seoMode, props.adminOversight, ownerFilterUserId]);
+  }, [searchQuery, selectedOrgId, selectedAgentId, showArchived, ghostMode, chatScope, props.seoMode, props.adminOversight, ownerFilterUserId]);
 
   const handleToggleArchived = useCallback(
     async (next: boolean) => {
@@ -1204,7 +1213,8 @@ export function DtChatShell(props: {
         syncChatUrl({ org: id, chat: null, owner: null });
         startNewChat();
       }}
-      chats={ghostMode ? [] : chats}
+      chats={ghostMode ? [] : agentChats}
+      agentName={selectedAgent?.name ?? null}
       selectedChatId={ghostMode ? null : selectedChatId}
       onSelectChat={handleSelectChat}
       onNewChat={startNewChat}

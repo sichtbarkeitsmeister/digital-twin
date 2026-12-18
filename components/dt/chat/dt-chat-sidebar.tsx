@@ -62,6 +62,8 @@ export function DtChatSidebar(props: {
   selectedOrgId: string;
   onOrgChange: (id: string) => void;
   chats: DtChatRow[];
+  /** Avatar whose chats are listed (the list is filtered per avatar). */
+  agentName?: string | null;
   selectedChatId: string | null;
   onSelectChat: (id: string) => void;
   onNewChat: () => void;
@@ -433,9 +435,11 @@ export function DtChatSidebar(props: {
         ) : props.chats.length === 0 ? (
           <div className="mt-3 text-center">
             <p className="text-sm font-medium text-sbkm-navy dark:text-white">
-              {props.adminOversight
-                ? "Noch keine Chats in dieser Organisation"
-                : "Noch keine Chats."}
+              {props.agentName
+                ? `Noch keine Chats mit ${props.agentName}.`
+                : props.adminOversight
+                  ? "Noch keine Chats in dieser Organisation"
+                  : "Noch keine Chats."}
             </p>
             {props.adminOversight ? (
               <p className="mt-1 text-xs text-sbkm-ink-600 dark:text-white/50">
@@ -445,7 +449,7 @@ export function DtChatSidebar(props: {
           </div>
         ) : (
           <motion.div
-            key={`${props.selectedOrgId}-${props.showArchived}-${props.chats.length}`}
+            key={`${props.selectedOrgId}-${props.agentName ?? ""}-${props.showArchived}-${props.chats.length}`}
             className={cn(
               "grid min-w-0 max-w-full pb-1",
               dense ? "mt-2 gap-1.5" : "mt-4 gap-2.5",
