@@ -1,20 +1,21 @@
 //@version=5
 // =============================================================================
-//  Markttechnik Correction Entry  –  A: Confirmed Pullback | B: Unconfirmed Correction (unscharfer Handel)
-//  Backtest v1.  Three independent trend sizes (large / medium / small), each a 1-2-3 structure.
-//  Large trend = permitted direction. Medium = locates the pullback for A. Small = subordinate P2 break for A.
+//  Markttechnik Korrektur-Einstieg  –  A: Bestätigter Pullback | B: Unbestätigter Korrektur-Einstieg (unscharfer Handel)
+//  Backtest v1.  Drei unabhängige Trendgrößen (groß = GWL, mittel = SL, klein = untergeordnet), jeweils als 1-2-3-Struktur.
+//  Großer Trend = erlaubte Handelsrichtung. Mittlerer Trend = Lage des Pullbacks für A. Kleiner Trend = untergeordneter P2-Bruch für A.
+//  Trendlinien: GWL blau, SL lila, untergeordnete Struktur grau (Farben einstellbar).
 // =============================================================================
 strategy("Markttechnik Correction Entry (A/B)", shorttitle="MT Corr A/B", overlay=true,
      initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=10,
      pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.05,
-     max_labels_count=500, calc_on_every_tick=false, process_orders_on_close=false)
+     max_labels_count=500, max_lines_count=500, calc_on_every_tick=false, process_orders_on_close=false)
 
-// ───────────────────────────── 1. INPUTS ─────────────────────────────
+// ───────────────────────────── 1. EINGABEN ─────────────────────────────
 grpG = "General"
 modeIn     = input.string("Both", "Entry mode", options=["Confirmed Pullback", "Unconfirmed Correction", "Both"], group=grpG)
 prioIn     = input.string("Confirmed Pullback first", "Priority if both qualify on the same bar", options=["Confirmed Pullback first", "Unconfirmed Correction first"], group=grpG)
 brkRuleIn  = input.string("Close", "Break rule (P2 break / trend invalidation)", options=["Close", "Wick (high/low)"], group=grpG)
-minRR      = input.float(2.0, "Minimum planned reward-to-risk (R)", minval=0.1, step=0.1, group=grpG, tooltip="No minimum has been supplied yet – 2.0 is a placeholder.")
+minRR      = input.float(2.0, "Minimum planned reward-to-risk (R)", minval=0.1, step=0.1, group=grpG, tooltip="Es wurde noch kein Minimum vorgegeben – 2.0 ist ein Platzhalter.")
 rrRefIn    = input.string("Large P2", "Structural reference target for RR", options=["Large P2", "Medium P2", "Small P2"], group=grpG)
 stopBufPct = input.float(0.10, "Stop buffer beyond structural point (%)", minval=0, step=0.05, group=grpG)
 validBars  = input.int(30, "Cancel pending order after N bars", minval=1, group=grpG)
@@ -23,16 +24,25 @@ allowShort = input.bool(true, "Allow shorts", group=grpG)
 showTable  = input.bool(true, "Show status table", group=grpG)
 
 grpS = "Structure detection (pivot bars left / right)"
-lbL = input.int(15, "Large  – left",  minval=1, group=grpS)
-rbL = input.int(15, "Large  – right", minval=1, group=grpS)
-lbM = input.int(7,  "Medium – left",  minval=1, group=grpS)
-rbM = input.int(7,  "Medium – right", minval=1, group=grpS)
-lbS = input.int(3,  "Small  – left",  minval=1, group=grpS)
-rbS = input.int(3,  "Small  – right", minval=1, group=grpS)
+lbL = input.int(15, "Large  (GWL) – left",  minval=1, group=grpS)
+rbL = input.int(15, "Large  (GWL) – right", minval=1, group=grpS)
+lbM = input.int(7,  "Medium (SL)  – left",  minval=1, group=grpS)
+rbM = input.int(7,  "Medium (SL)  – right", minval=1, group=grpS)
+lbS = input.int(3,  "Small        – left",  minval=1, group=grpS)
+rbS = input.int(3,  "Small        – right", minval=1, group=grpS)
+
+grpT = "Trend lines (1-2-3 structure)"
+showLinesL = input.bool(true,  "Draw GWL trend lines (large)",      group=grpT)
+showLinesM = input.bool(true,  "Draw SL trend lines (medium)",      group=grpT)
+showLinesS = input.bool(false, "Draw subordinate trend lines (small)", group=grpT)
+showPts    = input.bool(true,  "Label structure points 1 / 2 / 3",  group=grpT)
+colL       = input.color(color.blue,   "GWL colour (large)",   group=grpT)
+colM       = input.color(color.purple, "SL colour (medium)",   group=grpT)
+colS       = input.color(color.gray,   "Subordinate colour (small)", group=grpT)
 
 grpA = "A · Confirmed Pullback"
 aLvlMethod = input.string("Retest of broken small P2", "Entry level in the medium pullback", options=["Retest of broken small P2", "Retracement % of medium impulse", "Manual level"], group=grpA)
-aRetestOff = input.float(0.30, "Retest offset beyond break level (%)", minval=0, step=0.05, group=grpA, tooltip="TRIP: break 43.00 → entry 43.13 ≈ 0.3 %")
+aRetestOff = input.float(0.30, "Retest offset beyond break level (%)", minval=0, step=0.05, group=grpA, tooltip="TRIP: Bruch 43.00 → Einstieg 43.13 ≈ 0,3 %")
 aRetrPct   = input.float(50, "Medium impulse retracement (%)", minval=1, maxval=100, group=grpA)
 aManual    = input.float(43.13, "Manual entry level (fixture)", group=grpA)
 aStopRef   = input.string("Small P3", "Initial stop reference", options=["Small P3", "Medium P3", "Large P3"], group=grpA)
@@ -50,73 +60,126 @@ tpR        = input.float(1.0, "Partial profit at R multiple (0 = off)", minval=0
 tpPct      = input.float(50, "Partial size (% of position)", minval=1, maxval=100, group=grpX)
 trailScale = input.string("Small P3", "Trail stop behind", options=["Off", "Small P3", "Medium P3"], group=grpX)
 
-// ───────────────────────────── 2. HELPERS ─────────────────────────────
+// ───────────────────────────── 2. HILFSFUNKTIONEN ─────────────────────────────
 useClose = brkRuleIn == "Close"
+// Bruchregel einmal zentral: wird für P2-Bruch, Trend-Invalidierung und Stop-Berührung gleich verwendet
 brkBelow(float lvl) => not na(lvl) and (useClose ? close < lvl : low < lvl)
 brkAbove(float lvl) => not na(lvl) and (useClose ? close > lvl : high > lvl)
 fmt(float x) => na(x) ? "–" : str.tostring(x, format.mintick)
 dirTxt(int d) => d == 1 ? "UP" : d == -1 ? "DOWN" : "none"
+// Stop = Strukturpunkt plus Puffer, auf der richtigen Seite für Short bzw. Long
 stopFrom(float ref, int d) => na(ref) ? float(na) : d == -1 ? ref * (1 + stopBufPct / 100) : ref * (1 - stopBufPct / 100)
+// Einzige Stelle, die Chart-Anmerkungen (Order / Fill / Ablehnung / Storno) schreibt
 mkLabel(string txt, bool up, color c) =>
     label.new(bar_index, up ? low : high, txt, style=up ? label.style_label_up : label.style_label_down, color=c, textcolor=color.white, size=size.small)
+// Trendlinien-Segment zwischen zwei Strukturpunkten (nur wenn der Startpunkt bekannt ist)
+drawSeg(int x1, float y1, int x2, float y2, color col, int w, bool on) =>
+    if on and not na(x1) and not na(y1)
+        line.new(x1, y1, x2, y2, color=col, width=w)
+// Beschriftung eines Strukturpunktes (1 / 2 / 3) ohne Hintergrund
+markPt(int x, float y, string txt, bool isHigh, color col, bool on) =>
+    if on
+        label.new(x, y, txt, style=isHigh ? label.style_label_down : label.style_label_up, color=color.new(col, 100), textcolor=col, size=size.small)
 
-// ───────────────────────────── 3. STRUCTURE DETECTOR (one instance per trend size) ─────────────────────────────
-// Downtrend:  P3 = protected correction high (impulse start), P2 = impulse low. Break of P2 continues the trend,
-//             break of P3 invalidates it.  Uptrend is the mirror image.
-// Returns [dir, p2, p3, p2Broken, brokeP2(event), corrExt, retracement %, established(event), invalidated(event)]
-detectStructure(int lb, int rb) =>
+// ───────────────────────────── 3. STRUKTUR-DETEKTOR (eine Instanz je Trendgröße) ─────────────────────────────
+// Abwärtstrend: P3 = geschütztes Korrekturhoch (Start der Bewegung), P2 = Tief der Bewegung.
+//               Bruch von P2 setzt den Trend fort, Bruch von P3 beendet ihn.  Aufwärtstrend spiegelbildlich.
+// Zeichnet die Trendlinien P1→P2→P3 bzw. P3→P2→P3… in der übergebenen Farbe.
+// Rückgabe [dir, p2, p3, p2Broken, brokeP2 (Ereignis), corrExt, Retracement %, established (Ereignis), invalidated (Ereignis)]
+detectStructure(int lb, int rb, color col, int w, bool draw, bool pts) =>
     var int   dir      = 0
     var float p2       = na
     var float p3       = na
     var bool  p2Broken = false
-    var float corrExt  = na      // running extreme of the current correction (unconfirmed next P3)
-    var float ph1 = na           // newest confirmed pivot high
-    var float ph2 = na           // the one before
-    var float pl1 = na           // newest confirmed pivot low
+    var float corrExt  = na      // laufendes Extrem der aktuellen Korrektur (unbestätigtes nächstes P3)
+    var int   corrExtBar = na    // Bar-Index dieses Extrems (für die Trendlinie)
+    var float lastPtPrice = na   // zuletzt gezeichneter Strukturpunkt (Ende der Trendlinie)
+    var int   lastPtBar   = na
+    var float ph1 = na           // jüngstes bestätigtes Pivot-Hoch
+    var int   ph1bar = na
+    var float ph2 = na           // das davor
+    var int   ph2bar = na
+    var float pl1 = na           // jüngstes bestätigtes Pivot-Tief
+    var int   pl1bar = na
     var float pl2 = na
-    var float plSince1 = na      // lowest pivot low confirmed after ph1
-    var float plSince2 = na      // lowest pivot low confirmed after ph2
-    var float phSince1 = na      // highest pivot high confirmed after pl1
-    var float phSince2 = na      // highest pivot high confirmed after pl2
+    var int   pl2bar = na
+    var float plSince1 = na      // tiefstes Pivot-Tief, das nach ph1 bestätigt wurde
+    var int   plSince1bar = na
+    var float plSince2 = na      // tiefstes Pivot-Tief, das nach ph2 bestätigt wurde
+    var int   plSince2bar = na
+    var float phSince1 = na      // höchstes Pivot-Hoch, das nach pl1 bestätigt wurde
+    var int   phSince1bar = na
+    var float phSince2 = na      // höchstes Pivot-Hoch, das nach pl2 bestätigt wurde
+    var int   phSince2bar = na
     float ph = ta.pivothigh(high, lb, rb)
     float pl = ta.pivotlow(low, lb, rb)
-    float hiAfterPivot = ta.highest(high, rb)   // bars after a just-confirmed pivot bar
+    float hiAfterPivot = ta.highest(high, rb)              // Hoch der Bars nach einem soeben bestätigten Pivot
+    int   hiAfterBar   = bar_index + ta.highestbars(high, rb)
     float loAfterPivot = ta.lowest(low, rb)
+    int   loAfterBar   = bar_index + ta.lowestbars(low, rb)
+    int   pivBar = bar_index - rb                          // Bar, auf der das Pivot tatsächlich liegt
     bool brokeP2     = false
     bool established = false
     bool invalidated = false
-    // 3a) register freshly confirmed pivots (rb bars after the actual pivot bar)
+    // 3a) frisch bestätigte Pivots registrieren (erst rb Bars nach dem eigentlichen Pivot bekannt)
     if not na(ph)
-        ph2      := ph1
-        plSince2 := plSince1
-        ph1      := ph
-        plSince1 := na
-        phSince1 := na(phSince1) ? ph : math.max(phSince1, ph)
-        phSince2 := na(phSince2) ? ph : math.max(phSince2, ph)
+        ph2         := ph1
+        ph2bar      := ph1bar
+        plSince2    := plSince1
+        plSince2bar := plSince1bar
+        ph1         := ph
+        ph1bar      := pivBar
+        plSince1    := na
+        plSince1bar := na
+        if na(phSince1) or ph > phSince1
+            phSince1    := ph
+            phSince1bar := pivBar
+        if na(phSince2) or ph > phSince2
+            phSince2    := ph
+            phSince2bar := pivBar
     if not na(pl)
-        pl2      := pl1
-        phSince2 := phSince1
-        pl1      := pl
-        phSince1 := na
-        plSince1 := na(plSince1) ? pl : math.min(plSince1, pl)
-        plSince2 := na(plSince2) ? pl : math.min(plSince2, pl)
-    // 3b) maintain a running trend
+        pl2         := pl1
+        pl2bar      := pl1bar
+        phSince2    := phSince1
+        phSince2bar := phSince1bar
+        pl1         := pl
+        pl1bar      := pivBar
+        phSince1    := na
+        phSince1bar := na
+        if na(plSince1) or pl < plSince1
+            plSince1    := pl
+            plSince1bar := pivBar
+        if na(plSince2) or pl < plSince2
+            plSince2    := pl
+            plSince2bar := pivBar
+    // 3b) laufenden Trend fortschreiben
     if dir == -1
-        if brkAbove(p3)                          // protected P3 taken out → trend invalid
+        if brkAbove(p3)                              // geschütztes P3 überschritten → Trend ungültig
             dir         := 0
             invalidated := true
             p2Broken    := false
         else
-            if not na(pl) and p2Broken and pl < p2   // new lower low confirmed → new P2, correction starts
-                p2       := pl
-                p2Broken := false
-                corrExt  := hiAfterPivot
+            if not na(pl) and p2Broken and pl < p2   // neues tieferes Tief bestätigt → neues P2, Korrektur beginnt
+                p2         := pl
+                p2Broken   := false
+                drawSeg(lastPtBar, lastPtPrice, pivBar, pl, col, w, draw)
+                markPt(pivBar, pl, "2", false, col, pts)
+                lastPtPrice := pl
+                lastPtBar   := pivBar
+                corrExt    := hiAfterPivot
+                corrExtBar := hiAfterBar
             if not p2Broken
-                corrExt := math.max(nz(corrExt, high), high)
-                if brkBelow(p2)                  // P2 broken → trend continues, correction high becomes new P3
+                if na(corrExt) or high > corrExt
+                    corrExt    := high
+                    corrExtBar := bar_index
+                if brkBelow(p2)                      // P2 gebrochen → Trend läuft weiter, Korrekturhoch wird neues P3
                     p2Broken := true
                     brokeP2  := true
                     p3       := corrExt
+                    drawSeg(lastPtBar, lastPtPrice, corrExtBar, corrExt, col, w, draw)
+                    markPt(corrExtBar, corrExt, "3", true, col, pts)
+                    lastPtPrice := corrExt
+                    lastPtBar   := corrExtBar
     else if dir == 1
         if brkBelow(p3)
             dir         := 0
@@ -124,18 +187,29 @@ detectStructure(int lb, int rb) =>
             p2Broken    := false
         else
             if not na(ph) and p2Broken and ph > p2
-                p2       := ph
-                p2Broken := false
-                corrExt  := loAfterPivot
+                p2         := ph
+                p2Broken   := false
+                drawSeg(lastPtBar, lastPtPrice, pivBar, ph, col, w, draw)
+                markPt(pivBar, ph, "2", true, col, pts)
+                lastPtPrice := ph
+                lastPtBar   := pivBar
+                corrExt    := loAfterPivot
+                corrExtBar := loAfterBar
             if not p2Broken
-                corrExt := math.min(nz(corrExt, low), low)
+                if na(corrExt) or low < corrExt
+                    corrExt    := low
+                    corrExtBar := bar_index
                 if brkAbove(p2)
                     p2Broken := true
                     brokeP2  := true
                     p3       := corrExt
-    // 3c) establish a new trend from a 1-2-3 (also a flip on the bar of an invalidation)
+                    drawSeg(lastPtBar, lastPtPrice, corrExtBar, corrExt, col, w, draw)
+                    markPt(corrExtBar, corrExt, "3", false, col, pts)
+                    lastPtPrice := corrExt
+                    lastPtBar   := corrExtBar
+    // 3c) neuen Trend aus einer 1-2-3 etablieren (auch ein Wechsel auf der Bar der Invalidierung)
     if dir == 0
-        if not na(ph1) and not na(ph2) and ph1 < ph2 and brkBelow(plSince2)     // lower high + low between broken
+        if not na(ph1) and not na(ph2) and ph1 < ph2 and brkBelow(plSince2)      // tieferes Hoch + Tief dazwischen gebrochen
             dir         := -1
             established := true
             brokeP2     := true
@@ -143,7 +217,21 @@ detectStructure(int lb, int rb) =>
             p3          := ph1
             p2Broken    := true
             corrExt     := na
-        else if not na(pl1) and not na(pl2) and pl1 > pl2 and brkAbove(phSince2) // higher low + high between broken
+            corrExtBar  := na
+            // Trendlinie P1 → P2 → P3 in zeitlicher Reihenfolge zeichnen
+            bool lowFirst = plSince2bar < ph1bar
+            int   xa = lowFirst ? plSince2bar : ph1bar
+            float ya = lowFirst ? plSince2 : ph1
+            int   xb = lowFirst ? ph1bar : plSince2bar
+            float yb = lowFirst ? ph1 : plSince2
+            drawSeg(ph2bar, ph2, xa, ya, col, w, draw)
+            drawSeg(xa, ya, xb, yb, col, w, draw)
+            markPt(ph2bar, ph2, "1", true, col, pts)
+            markPt(plSince2bar, plSince2, "2", false, col, pts)
+            markPt(ph1bar, ph1, "3", true, col, pts)
+            lastPtPrice := yb
+            lastPtBar   := xb
+        else if not na(pl1) and not na(pl2) and pl1 > pl2 and brkAbove(phSince2) // höheres Tief + Hoch dazwischen gebrochen
             dir         := 1
             established := true
             brokeP2     := true
@@ -151,7 +239,20 @@ detectStructure(int lb, int rb) =>
             p3          := pl1
             p2Broken    := true
             corrExt     := na
-    // 3d) measured retracement of the current correction vs. the preceding impulse (P3 → P2)
+            corrExtBar  := na
+            bool highFirst = phSince2bar < pl1bar
+            int   xa = highFirst ? phSince2bar : pl1bar
+            float ya = highFirst ? phSince2 : pl1
+            int   xb = highFirst ? pl1bar : phSince2bar
+            float yb = highFirst ? pl1 : phSince2
+            drawSeg(pl2bar, pl2, xa, ya, col, w, draw)
+            drawSeg(xa, ya, xb, yb, col, w, draw)
+            markPt(pl2bar, pl2, "1", false, col, pts)
+            markPt(phSince2bar, phSince2, "2", true, col, pts)
+            markPt(pl1bar, pl1, "3", false, col, pts)
+            lastPtPrice := yb
+            lastPtBar   := xb
+    // 3d) gemessenes Retracement der aktuellen Korrektur gegenüber der vorangegangenen Bewegung (P3 → P2)
     float retr = na
     if dir == -1 and not na(p2) and not na(p3) and not na(corrExt) and p3 > p2
         retr := (corrExt - p2) / (p3 - p2) * 100
@@ -159,16 +260,17 @@ detectStructure(int lb, int rb) =>
         retr := (p2 - corrExt) / (p2 - p3) * 100
     [dir, p2, p3, p2Broken, brokeP2, corrExt, retr, established, invalidated]
 
-[dL, p2L, p3L, p2BrkL, evtBrkL, extL, retrL, estL, invL] = detectStructure(lbL, rbL)
-[dM, p2M, p3M, p2BrkM, evtBrkM, extM, retrM, estM, invM] = detectStructure(lbM, rbM)
-[dS, p2S, p3S, p2BrkS, evtBrkS, extS, retrS, estS, invS] = detectStructure(lbS, rbS)
+// Drei unabhängige Instanzen: groß = GWL (blau, breit), mittel = SL (lila), klein = untergeordnet (grau, dünn)
+[dL, p2L, p3L, p2BrkL, evtBrkL, extL, retrL, estL, invL] = detectStructure(lbL, rbL, colL, 3, showLinesL, showPts and showLinesL)
+[dM, p2M, p3M, p2BrkM, evtBrkM, extM, retrM, estM, invM] = detectStructure(lbM, rbM, colM, 2, showLinesM, showPts and showLinesM)
+[dS, p2S, p3S, p2BrkS, evtBrkS, extS, retrS, estS, invS] = detectStructure(lbS, rbS, colS, 1, showLinesS, showPts and showLinesS)
 
-// ───────────────────────────── 4. PLANNING HELPERS ─────────────────────────────
+// ───────────────────────────── 4. PLANUNGS-HILFEN ─────────────────────────────
 modeA = modeIn != "Unconfirmed Correction"
 modeB = modeIn != "Confirmed Pullback"
 dirAllowed(int d) => (d == 1 and allowLong) or (d == -1 and allowShort)
 
-// Planned RR = |entry − reference target| / |entry − initial stop|, with the rejection reasons from the spec.
+// Geplantes CRV = |Einstieg − Referenzziel| / |Einstieg − Initialstop|, mit den Ablehnungsgründen aus der Spezifikation
 planRR(int d, float entry, float stop, float target) =>
     float  rr     = na
     string reason = ""
@@ -186,15 +288,15 @@ planRR(int d, float entry, float stop, float target) =>
             reason := "planned RR " + str.tostring(rr, "#.##") + " < min " + str.tostring(minRR, "#.##")
     [rr, reason]
 
-// Structural reference target (na when that trend size is not aligned with the trade direction)
+// Strukturelles Referenzziel (na, wenn diese Trendgröße nicht in Handelsrichtung zeigt)
 refTarget(int d) =>
     rrRefIn == "Large P2" ? (dL == d ? p2L : float(na)) : rrRefIn == "Medium P2" ? (dM == d ? p2M : float(na)) : (dS == d ? p2S : float(na))
-// Protected P3 of a trend size as stop reference (na when not aligned)
+// Geschütztes P3 einer Trendgröße als Stop-Referenz (na, wenn nicht ausgerichtet)
 structP3(string scale, int d) =>
     scale == "Small P3" ? (dS == d ? p3S : float(na)) : scale == "Medium P3" ? (dM == d ? p3M : float(na)) : (dL == d ? p3L : float(na))
 
-// ───────────────────────────── 5. STATE ─────────────────────────────
-var string pendMode    = ""      // "", "A" or "B" – only one pending order at a time
+// ───────────────────────────── 5. ZUSTAND ─────────────────────────────
+var string pendMode    = ""      // "", "A" oder "B" – nur eine offene Order gleichzeitig
 var string pendId      = ""
 var int    pendDir     = 0
 var float  pendEntry   = na
@@ -202,7 +304,7 @@ var float  pendStop    = na
 var float  pendTarget  = na
 var float  pendRR      = na
 var int    pendBar     = na
-var bool   aQual       = false   // A: subordinate P2 break known, waiting for the medium pullback
+var bool   aQual       = false   // A: untergeordneter P2-Bruch bekannt, wartet auf den mittleren Pullback
 var int    aQualDir    = 0
 var float  aQualLevel  = na
 var int    aQualBar    = na
@@ -223,14 +325,14 @@ flat           = not inPos
 justFilled     = inPos and strategy.position_size[1] == 0
 tradeClosedNow = strategy.closedtrades > strategy.closedtrades[1]
 
-// ───────────────────────────── 6. POSITION / FILL BOOK-KEEPING ─────────────────────────────
-if flat and posMode != ""                       // position was closed by an exit order
+// ───────────────────────────── 6. POSITIONS- / FILL-BUCHHALTUNG ─────────────────────────────
+if flat and posMode != ""                       // Position wurde durch eine Exit-Order geschlossen
     posMode := ""
     curStop := na
-if inPos and tradeClosedNow                     // partial profit filled
+if inPos and tradeClosedNow                     // Teilgewinn wurde ausgeführt
     tpDone := true
 
-if justFilled                                   // actual fill – read from the broker emulator
+if justFilled                                   // tatsächlicher Fill – direkt vom Broker-Emulator gelesen
     posMode  := pendMode
     posId    := pendId
     posDir   := pendDir
@@ -242,13 +344,13 @@ if justFilled                                   // actual fill – read from the
     mkLabel("FILL " + pendId + " @ " + fmt(posEntry) + " (planned " + fmt(pendEntry) + ")", posDir == 1, posDir == 1 ? color.green : color.red)
     pendMode := ""
     aQual    := false
-else if flat and pendMode != "" and tradeClosedNow   // filled and stopped within the same bar
+else if flat and pendMode != "" and tradeClosedNow   // Fill und Stop innerhalb derselben Bar
     lastFill := strategy.closedtrades.entry_price(strategy.closedtrades - 1)
     mkLabel("FILL+EXIT same bar " + pendId + " @ " + fmt(lastFill), pendDir == 1, color.purple)
     pendMode := ""
     aQual    := false
 
-// ───────────────────────────── 7. PENDING-ORDER MANAGEMENT ─────────────────────────────
+// ───────────────────────────── 7. VERWALTUNG DER OFFENEN ORDER ─────────────────────────────
 string cancelReason = ""
 if pendMode != "" and flat
     if bar_index - pendBar >= validBars
@@ -260,22 +362,22 @@ if pendMode != "" and flat
     else if pendMode == "B" and p2BrkL
         cancelReason := "large P2 broken before fill (correction over)"
 if cancelReason != ""
-    strategy.cancel(pendId)                     // takes effect with the emulator's own timing (next bar)
+    strategy.cancel(pendId)                     // greift mit dem Timing des Emulators (nächste Bar)
     mkLabel("CANCEL " + pendId + ": " + cancelReason, pendDir == 1, color.gray)
     lastCancel := cancelReason
     pendMode   := ""
     aQual      := false
 
-// ───────────────────────────── 8. A – QUALIFICATION BY SUBORDINATE P2 BREAK ─────────────────────────────
+// ───────────────────────────── 8. A – QUALIFIKATION DURCH UNTERGEORDNETEN P2-BRUCH ─────────────────────────────
 if aQual and (dL != aQualDir or invL or invS)
     aQual := false
 if modeA and flat and pendMode == "" and dL != 0 and dirAllowed(dL) and evtBrkS and dS == dL and not p2BrkL and not na(extL)
-    aQual      := true                          // qualifies the setup – does NOT open a market order
+    aQual      := true                          // qualifiziert das Setup – öffnet KEINE Market-Order
     aQualDir   := dL
-    aQualLevel := p2S                           // the broken small point 2 (TRIP ≈ 43.00)
+    aQualLevel := p2S                           // der gebrochene kleine Punkt 2 (TRIP ≈ 43.00)
     aQualBar   := bar_index
 
-// ───────────────────────────── 9. CANDIDATE A – CONFIRMED PULLBACK ─────────────────────────────
+// ───────────────────────────── 9. KANDIDAT A – BESTÄTIGTER PULLBACK ─────────────────────────────
 float  aEntry  = na
 float  aStop   = na
 float  aTgt    = na
@@ -308,7 +410,7 @@ if modeA and flat and pendMode == "" and aQual
             else
                 aReady := true
 
-// ───────────────────────────── 10. CANDIDATE B – UNCONFIRMED CORRECTION ENTRY ─────────────────────────────
+// ───────────────────────────── 10. KANDIDAT B – UNBESTÄTIGTER KORREKTUR-EINSTIEG ─────────────────────────────
 float  bEntry  = na
 float  bStop   = na
 float  bTgt    = na
@@ -323,7 +425,7 @@ if modeB and flat and pendMode == "" and dL != 0 and dirAllowed(dL) and not p2Br
         bEntry := d == -1 ? p2L + bRetrPct / 100 * (p3L - p2L) : p2L - bRetrPct / 100 * (p2L - p3L)
     else
         bEntry := d == -1 ? p3L * (1 - bP3Off / 100) : p3L * (1 + bP3Off / 100)
-    bStop := stopFrom(p3L, d)                   // protected large P3 + buffer
+    bStop := stopFrom(p3L, d)                   // geschütztes großes P3 plus Puffer
     bTgt  := refTarget(d)
     if bMaxRetr > 0 and not na(retrL) and retrL > bMaxRetr
         bReason := "large retracement " + str.tostring(retrL, "#") + "% > max"
@@ -337,7 +439,7 @@ if modeB and flat and pendMode == "" and dL != 0 and dirAllowed(dL) and not p2Br
         else
             bReady := true
 
-// Rejection reasons are logged once per change, at the bar the decision is made
+// Ablehnungsgründe werden einmal je Änderung protokolliert, auf der Bar der Entscheidung
 if aReason != "" and aReason != lastReasonA
     mkLabel("A rejected: " + aReason, aQualDir == 1, color.orange)
 lastReasonA := aReason
@@ -345,7 +447,7 @@ if bReason != "" and bReason != lastReasonB
     mkLabel("B rejected: " + bReason, dL == 1, color.orange)
 lastReasonB := bReason
 
-// ───────────────────────────── 11. SUBMISSION (one order, documented priority) ─────────────────────────────
+// ───────────────────────────── 11. ORDERAUFGABE (eine Order, dokumentierte Priorität) ─────────────────────────────
 string subMode = ""
 if aReady and bReady
     subMode := prioIn == "Confirmed Pullback first" ? "A" : "B"
@@ -367,7 +469,7 @@ if subMode != ""
     string cmt = "ORDER " + pendId + " | entry " + fmt(pendEntry) + " SL " + fmt(pendStop) + " TGT " + fmt(pendTarget) + " RR " + str.tostring(pendRR, "#.##") + " | large retr " + str.tostring(retrL, "#") + "%"
     mkLabel(cmt + (isA ? " | small P2 break " + fmt(aQualLevel) : ""), pendDir == 1, color.blue)
 
-// ───────────────────────────── 12. EXITS (partial profit + structural trailing stop) ─────────────────────────────
+// ───────────────────────────── 12. AUSSTIEGE (Teilgewinn + struktureller Trailing-Stop) ─────────────────────────────
 if inPos
     float trailRef = trailScale == "Small P3" ? (dS == posDir ? p3S : float(na)) : trailScale == "Medium P3" ? (dM == posDir ? p3M : float(na)) : float(na)
     float cand = stopFrom(trailRef, posDir)
@@ -376,6 +478,7 @@ if inPos
             curStop := cand
         if posDir == 1 and cand > curStop
             curStop := cand
+// Exit-Orders hängen an der Entry-ID und sind ab dem Fill aktiv, auch wenn die Order noch offen ist
 string xId   = inPos ? posId : pendId
 int    xDir  = inPos ? posDir : pendDir
 float  xStop = inPos ? curStop : pendStop
@@ -387,30 +490,34 @@ if (inPos or pendMode != "") and xId != ""
         strategy.exit(xId + " TP", from_entry=xId, limit=tpPrice, qty_percent=tpPct, comment=xId + " partial")
     strategy.exit(xId + " SL", from_entry=xId, stop=xStop, comment=xId + " stop")
 
-// ───────────────────────────── 13. VISUALS ─────────────────────────────
-plot(dL != 0 ? p2L : na, "Large P2",             color=color.new(color.red, 0),    style=plot.style_linebr, linewidth=3)
-plot(dL != 0 ? p3L : na, "Large P3 (protected)", color=color.new(color.red, 45),   style=plot.style_linebr, linewidth=3)
-plot(dM != 0 ? p2M : na, "Medium P2",            color=color.new(color.orange, 0), style=plot.style_linebr, linewidth=2)
-plot(dM != 0 ? p3M : na, "Medium P3",            color=color.new(color.orange, 45),style=plot.style_linebr, linewidth=2)
-plot(dS != 0 ? p2S : na, "Small P2",             color=color.new(color.teal, 0),   style=plot.style_linebr, linewidth=1)
-plot(dS != 0 ? p3S : na, "Small P3",             color=color.new(color.teal, 45),  style=plot.style_linebr, linewidth=1)
+// ───────────────────────────── 13. DARSTELLUNG ─────────────────────────────
+// Horizontale Niveaus P2 / P3 je Trendgröße in der jeweiligen Linienfarbe (P3 transparenter)
+plot(dL != 0 ? p2L : na, "Large P2 (GWL)",      color=colL,                 style=plot.style_linebr, linewidth=3)
+plot(dL != 0 ? p3L : na, "Large P3 (protected)", color=color.new(colL, 45), style=plot.style_linebr, linewidth=3)
+plot(dM != 0 ? p2M : na, "Medium P2 (SL)",       color=colM,                 style=plot.style_linebr, linewidth=2)
+plot(dM != 0 ? p3M : na, "Medium P3",            color=color.new(colM, 45), style=plot.style_linebr, linewidth=2)
+plot(dS != 0 ? p2S : na, "Small P2",             color=colS,                 style=plot.style_linebr, linewidth=1)
+plot(dS != 0 ? p3S : na, "Small P3",             color=color.new(colS, 45), style=plot.style_linebr, linewidth=1)
+// Geplanter Einstieg, Stop und Referenzziel der offenen Order / Position
 plot(pendMode != "" ? pendEntry : na,  "Planned entry",    color=color.blue,  style=plot.style_circles)
 plot(pendMode != "" ? pendStop : inPos ? curStop : na, "Stop", color=color.red, style=plot.style_cross)
 plot(pendMode != "" ? pendTarget : na, "Reference target", color=color.green, style=plot.style_cross)
-plotshape(evtBrkS and dS == -1 and dL == -1, "Small P2 break (short)", shape.triangledown, location.abovebar, color.teal, size=size.tiny)
-plotshape(evtBrkS and dS == 1  and dL == 1,  "Small P2 break (long)",  shape.triangleup,   location.belowbar, color.teal, size=size.tiny)
-plotshape(evtBrkL and dL == -1, "Large P2 break (down)", shape.labeldown, location.abovebar, color.red, size=size.tiny, text="L2")
-plotshape(evtBrkL and dL == 1,  "Large P2 break (up)",   shape.labelup,   location.belowbar, color.red, size=size.tiny, text="L2")
+// Markierungen: kleiner P2-Bruch in Richtung des großen Trends, großer P2-Bruch
+plotshape(evtBrkS and dS == -1 and dL == -1, "Small P2 break (short)", shape.triangledown, location.abovebar, colS, size=size.tiny)
+plotshape(evtBrkS and dS == 1  and dL == 1,  "Small P2 break (long)",  shape.triangleup,   location.belowbar, colS, size=size.tiny)
+plotshape(evtBrkL and dL == -1, "Large P2 break (down)", shape.labeldown, location.abovebar, colL, size=size.tiny, text="L2")
+plotshape(evtBrkL and dL == 1,  "Large P2 break (up)",   shape.labelup,   location.belowbar, colL, size=size.tiny, text="L2")
 bgcolor(dL == -1 ? color.new(color.red, 94) : dL == 1 ? color.new(color.green, 94) : na)
 
+// Statustabelle: alles, was die Abnahmeliste verlangt, auf der letzten Bar
 var table tb = table.new(position.top_right, 2, 12, border_width=1)
 tbRow(int r, string k, string v) =>
     table.cell(tb, 0, r, k, text_halign=text.align_left, text_size=size.small, bgcolor=color.new(color.gray, 80))
     table.cell(tb, 1, r, v, text_halign=text.align_left, text_size=size.small, bgcolor=color.new(color.gray, 90))
 if showTable and barstate.islast
-    tbRow(0,  "Large trend",  dirTxt(dL) + "  P2 " + fmt(p2L) + "  P3 " + fmt(p3L) + (p2BrkL ? "  (P2 broken)" : ""))
+    tbRow(0,  "Large trend (GWL)",  dirTxt(dL) + "  P2 " + fmt(p2L) + "  P3 " + fmt(p3L) + (p2BrkL ? "  (P2 broken)" : ""))
     tbRow(1,  "Large retracement", na(retrL) ? "–" : str.tostring(retrL, "#.#") + " %  (ext " + fmt(extL) + ")")
-    tbRow(2,  "Medium trend", dirTxt(dM) + "  P2 " + fmt(p2M) + "  P3 " + fmt(p3M) + (p2BrkM ? "  (P2 broken)" : ""))
+    tbRow(2,  "Medium trend (SL)", dirTxt(dM) + "  P2 " + fmt(p2M) + "  P3 " + fmt(p3M) + (p2BrkM ? "  (P2 broken)" : ""))
     tbRow(3,  "Small trend",  dirTxt(dS) + "  P2 " + fmt(p2S) + "  P3 " + fmt(p3S) + (p2BrkS ? "  (P2 broken)" : ""))
     tbRow(4,  "A qualified (small P2 break)", aQual ? fmt(aQualLevel) + "  @ bar " + str.tostring(aQualBar) : "no")
     tbRow(5,  "Pending order", pendMode != "" ? pendId + "  entry " + fmt(pendEntry) : "none")

@@ -1,6 +1,6 @@
 # Pine Script strategies
 
-`markttechnik-correction-entry.pine` – TradingView strategy (Pine v5) for trading a correction
+`markttechnik-correction-entry.pine` – TradingView-Strategie (Pine v5) für den Korrektur-Einstieg in einer Markttechnik-1-2-3-Struktur mit drei unabhängigen Trendgrößen (GWL blau, SL lila, untergeordnet grau).
 in a Markttechnik 1-2-3 structure with three independent trend sizes (large / medium / small).
 
 Modes: **Confirmed Pullback** (subordinate P2 break, then limit entry in the medium pullback),
