@@ -19,8 +19,8 @@ minRR      = input.float(2.0, "Minimum planned reward-to-risk (R)", minval=0.1, 
 rrRefIn    = input.string("Large P2", "Structural reference target for RR", options=["Large P2", "Medium P2", "Small P2"], group=grpG)
 stopBufPct = input.float(0.10, "Stop buffer beyond structural point (%)", minval=0, step=0.05, group=grpG)
 validBars  = input.int(30, "Cancel pending order after N bars", minval=1, group=grpG)
-maxEntryPct = input.float(50, "Max entry position on GWL P3→P2 path (%, 0 = off)", minval=0, maxval=100, step=5, group=grpG, tooltip="Einstieg darf höchstens bei 50 % der Strecke P3 → P2 der GWL liegen. Hat die Bewegung schon mehr als die Hälfte hinter sich, liegt P2 zu nah → kein Einstieg.")
-entryPosRef = input.string("Protected P3 (impulse start)", "P3 reference for that rule", options=["Protected P3 (impulse start)", "Current correction extreme"], group=grpG)
+maxEntryPct = input.float(50, "Max entry position on GWL path to P2 (%, 0 = off)", minval=0, maxval=100, step=5, group=grpG, tooltip="Strecke = Korrekturhoch (bzw. Korrekturtief) der GWL → P2 der GWL. Der Einstieg darf höchstens bei 50 % dieser Strecke liegen. Hat die neue Bewegung schon mehr als die Hälfte hinter sich, liegt P2 zu nah → kein Einstieg (CRV zu schlecht).")
+entryPosRef = input.string("Current correction extreme", "Start of that path", options=["Current correction extreme", "Protected P3 (impulse start)"], group=grpG, tooltip="Standard: Korrekturhoch/-tief (Variante 2). Geschütztes P3 (Variante 1) nur zum Vergleich.")
 showExits  = input.bool(true, "Mark exits on chart", group=grpG)
 allowLong  = input.bool(true, "Allow longs", group=grpG)
 allowShort = input.bool(true, "Allow shorts", group=grpG)
@@ -291,20 +291,24 @@ planRR(int d, float entry, float stop, float target) =>
             reason := "planned RR " + str.tostring(rr, "#.##") + " < min " + str.tostring(minRR, "#.##")
     [rr, reason]
 
-// Lage des Einstiegs auf der Strecke P3 → P2 der GWL in Prozent (0 % = bei P3, 100 % = bei P2)
+// Lage des Einstiegs auf der Strecke Korrekturhoch/-tief → P2 der GWL in Prozent
+// (0 % = am Korrekturextrem, also am Start der neuen Bewegung; 100 % = bei P2).
+// Liegt der geplante Einstieg noch jenseits des Korrekturextrems (die Korrektur hat ihn noch nicht erreicht),
+// ist die neue Bewegung noch gar nicht gestartet → 0 %.
 entryPosPct(int d, float entry) =>
-    float p3ref = entryPosRef == "Protected P3 (impulse start)" ? p3L : extL
-    float rng   = math.abs(p3ref - p2L)
-    na(p3ref) or na(p2L) or na(entry) or rng <= 0 ? float(na) : (d == -1 ? (p3ref - entry) / rng : (entry - p3ref) / rng) * 100
-// Prüft die 50 %-Regel; liefert "" wenn ok, sonst den Ablehnungsgrund
+    float startRef = entryPosRef == "Current correction extreme" ? extL : p3L
+    float rng      = math.abs(startRef - p2L)
+    float raw      = d == -1 ? (startRef - entry) / rng : (entry - startRef) / rng
+    na(startRef) or na(p2L) or na(entry) or rng <= 0 ? float(na) : math.max(0, raw) * 100
+// Prüft die 50 %-Regel (Variante 2); liefert "" wenn ok, sonst den Ablehnungsgrund
 checkEntryPos(int d, float entry) =>
     float pos = entryPosPct(d, entry)
     string why = ""
     if maxEntryPct > 0 and dL == d
         if na(pos)
-            why := "GWL P3/P2 path not available"
+            why := "GWL correction extreme / P2 not available"
         else if pos > maxEntryPct
-            why := "GWL P2 too close: entry at " + str.tostring(pos, "#") + "% of P3→P2 path > max " + str.tostring(maxEntryPct, "#") + "%"
+            why := "GWL P2 too close: entry at " + str.tostring(pos, "#") + "% of correction-extreme→P2 path > max " + str.tostring(maxEntryPct, "#") + "%"
     why
 
 // Strukturelles Referenzziel (na, wenn diese Trendgröße nicht in Handelsrichtung zeigt)
@@ -502,7 +506,7 @@ if subMode != ""
     pendRR     := isA ? aRR : bRR
     pendBar    := bar_index
     strategy.entry(pendId, pendDir == -1 ? strategy.short : strategy.long, limit=pendEntry, comment=pendId)
-    string cmt = "ORDER " + pendId + " | entry " + fmt(pendEntry) + " SL " + fmt(pendStop) + " TGT " + fmt(pendTarget) + " RR " + str.tostring(pendRR, "#.##") + " | large retr " + str.tostring(retrL, "#") + "% | pos " + str.tostring(entryPosPct(pendDir, pendEntry), "#") + "% P3→P2"
+    string cmt = "ORDER " + pendId + " | entry " + fmt(pendEntry) + " SL " + fmt(pendStop) + " TGT " + fmt(pendTarget) + " RR " + str.tostring(pendRR, "#.##") + " | large retr " + str.tostring(retrL, "#") + "% | pos " + str.tostring(entryPosPct(pendDir, pendEntry), "#") + "% of path to P2"
     mkLabel(cmt + (isA ? " | small P2 break " + fmt(aQualLevel) : ""), pendDir == 1, color.blue)
 
 // ───────────────────────────── 12. AUSSTIEGE (Teilgewinn + struktureller Trailing-Stop) ─────────────────────────────
@@ -557,7 +561,7 @@ if showTable and barstate.islast
     tbRow(3,  "Small trend",  dirTxt(dS) + "  P2 " + fmt(p2S) + "  P3 " + fmt(p3S) + (p2BrkS ? "  (P2 broken)" : ""))
     tbRow(4,  "A qualified (small P2 break)", aQual ? fmt(aQualLevel) + "  @ bar " + str.tostring(aQualBar) : "no")
     tbRow(5,  "Pending order", pendMode != "" ? pendId + "  entry " + fmt(pendEntry) : "none")
-    tbRow(6,  "Planned stop / target / RR", pendMode != "" ? fmt(pendStop) + " / " + fmt(pendTarget) + " / " + str.tostring(pendRR, "#.##") + "R  | pos " + str.tostring(entryPosPct(pendDir, pendEntry), "#") + "% of P3→P2" : "–")
+    tbRow(6,  "Planned stop / target / RR", pendMode != "" ? fmt(pendStop) + " / " + fmt(pendTarget) + " / " + str.tostring(pendRR, "#.##") + "R  | pos " + str.tostring(entryPosPct(pendDir, pendEntry), "#") + "% of path to P2" : "–")
     tbRow(7,  "Position", inPos ? posId + "  fill " + fmt(posEntry) + "  stop " + fmt(curStop) : "flat")
     tbRow(8,  "Last actual fill", fmt(lastFill))
     tbRow(9,  "Last rejection A", lastReasonA == "" ? "–" : lastReasonA)
