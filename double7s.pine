@@ -1,0 +1,334 @@
+//@version=6
+// =============================================================================
+//  Double 7s (Larry Connors) – Long only, Tageschart
+//  -----------------------------------------------------------------------------
+//  Regeln:
+//   1. Trendfilter: Schlusskurs > SMA(200)            (nur für den Einstieg)
+//   2. Einstieg:  Schlusskurs = tiefster Schlusskurs der letzten 7 Tage (inkl. heute)
+//   3. Ausstieg:  Schlusskurs = höchster Schlusskurs der letzten 7 Tage (inkl. heute)
+//   4. Immer nur eine Position, kein Nachkaufen, kein Stop-Loss im Original
+//
+//  AUSFÜHRUNG (wichtig für den Vergleich):
+//   process_orders_on_close = true  -> Order wird zum SCHLUSSKURS desselben Tages
+//                                      ausgeführt, an dem das Signal entsteht.
+//   process_orders_on_close = false -> Order wird zur ERÖFFNUNG des nächsten Tages
+//                                      ausgeführt (TradingView-Standard).
+//   Beides lässt sich auch ohne Code-Änderung im Strategie-Tester unter
+//   Eigenschaften -> "Orders ausführen: bei Bar-Schluss" (engl. "Fill orders:
+//   On bar close") umschalten.
+//
+//  margin_long = 0: Der Broker-Emulator simuliert KEINE Zwangsliquidation.
+//   Es entsteht trotzdem kein Hebel, weil die Stückzahl unten so berechnet wird,
+//   dass Kaufpreis + Gebühren + Slippage <= eingesetztes Kapital. Mit dem
+//   Standardwert (100) könnten bei 100 % Einsatz schon die Gebühren oder ein
+//   Gap bei "nächste Eröffnung" einen Margin Call auslösen und das Ergebnis
+//   verfälschen.
+//
+//  Kein request.security, kein Lookahead, kein Repainting:
+//   Alle Signale basieren ausschließlich auf bestätigten Schlusskursen.
+//   calc_on_every_tick = false -> auch der laufende Bar wird erst am Schluss bewertet.
+// =============================================================================
+strategy(title                   = "Double 7s (Connors) – Long only",
+     shorttitle              = "Double 7s",
+     overlay                 = true,
+     initial_capital         = 10000,
+     pyramiding              = 0,
+     commission_type         = strategy.commission.percent,
+     commission_value        = 0.05,
+     slippage                = 2,
+     process_orders_on_close = true,
+     calc_on_every_tick      = false,
+     margin_long             = 0,
+     margin_short            = 0)
+
+// -----------------------------------------------------------------------------
+// Konstanten – müssen mit den Literalen in strategy() übereinstimmen
+// (in strategy() sind nur Literale erlaubt, deshalb doppelt gepflegt)
+// -----------------------------------------------------------------------------
+float COMMISSION_PCT = 0.05   // Kommission in % pro Order (Kauf und Verkauf)
+int   SLIPPAGE_TICKS = 2      // Slippage in Ticks pro Order
+
+// -----------------------------------------------------------------------------
+// Inputs
+// -----------------------------------------------------------------------------
+grpRules = "Regeln"
+smaLen   = input.int(200, "SMA-Länge (Trendfilter, nur Einstieg)", minval = 1, group = grpRules)
+entryLen = input.int(7,   "Einstiegsperiode: tiefster Schlusskurs der letzten N Tage", minval = 2, group = grpRules)
+exitLen  = input.int(7,   "Ausstiegsperiode: höchster Schlusskurs der letzten N Tage", minval = 2, group = grpRules)
+
+grpTest   = "Testzeitraum"
+startDate = input.time(timestamp("01 Jan 2010 00:00 +0000"), "Startdatum", group = grpTest,
+     tooltip = "Erster Handelstag. Liegt er vor dem Tag, an dem der SMA vollständig ist, beginnt der Test erst dort.")
+endDate   = input.time(timestamp("31 Dec 2030 00:00 +0000"), "Enddatum", group = grpTest,
+     tooltip = "Am ersten Bar mit Datum >= Enddatum wird eine offene Position geschlossen. Liegt das Enddatum hinter dem letzten Bar, bleibt die Position offen (siehe Tabelle).")
+
+grpSize    = "Positionsgröße / Risiko"
+posPct     = input.float(100.0, "Positionsgröße in % des Eigenkapitals", minval = 1.0, maxval = 100.0, step = 1.0, group = grpSize)
+wholeUnits = input.bool(true, "Nur ganze Stückzahlen (Aktien/ETF)", group = grpSize,
+     tooltip = "Aus = Bruchteile erlaubt (z. B. Krypto).")
+useSL      = input.bool(false, "Stop-Loss aktivieren (nicht im Original)", group = grpSize)
+slPct      = input.float(5.0, "Stop-Loss in % unter Einstiegskurs", minval = 0.1, step = 0.1, group = grpSize)
+
+grpView    = "Anzeige"
+showLevels = input.bool(true, "Ein-/Ausstiegsschwellen als Linien anzeigen", group = grpView)
+showTable  = input.bool(true, "Statistik-Tabelle anzeigen", group = grpView)
+
+// -----------------------------------------------------------------------------
+// Indikatoren (ausschließlich Schlusskurse, inkl. aktuellem Bar)
+// -----------------------------------------------------------------------------
+smaVal   = ta.sma(close, smaLen)
+lowestC  = ta.lowest(close, entryLen)    // tiefster Schlusskurs der letzten N Bars inkl. heute
+highestC = ta.highest(close, exitLen)    // höchster Schlusskurs der letzten N Bars inkl. heute
+
+// Erst handeln, wenn SMA und Perioden vollständig berechnet sind
+smaReady = not na(smaVal) and bar_index >= math.max(smaLen, entryLen, exitLen) - 1
+
+// Nur zur Anzeige / Handprüfung: Schwellen aus den VORTAGEN.
+// close <= lowest(close, N)  ist gleichbedeutend mit  close <= lowest(close[1], N-1)
+entryLevel = ta.lowest(close[1], entryLen - 1)
+exitLevel  = ta.highest(close[1], exitLen - 1)
+
+// -----------------------------------------------------------------------------
+// Testzeitraum
+// -----------------------------------------------------------------------------
+datesOk  = startDate < endDate
+// Erster Bar, dessen Zeitstempel >= Enddatum ist: hier wird geschlossen
+isEndBar = time >= endDate and (bar_index == 0 or time[1] < endDate)
+// Einstiege nur innerhalb des Zeitraums und erst ab vollständigem SMA
+inWindow = datesOk and smaReady and time >= startDate and time < endDate
+// Bars, die in die Statistik einfließen (inkl. Schluss-Bar am Enddatum)
+inStats  = datesOk and smaReady and time >= startDate and (time < endDate or isEndBar)
+
+// -----------------------------------------------------------------------------
+// Signale
+// -----------------------------------------------------------------------------
+isFlat   = strategy.position_size == 0
+isLong   = strategy.position_size > 0
+entrySig = smaReady and close > smaVal and close <= lowestC   // Regel 1 + 2
+exitSig  = close >= highestC                                  // Regel 3 (ohne Trendfilter)
+
+// -----------------------------------------------------------------------------
+// Positionsgröße: Stückzahl so, dass Kurs + Slippage + Kommission <= Budget
+// Hinweis: Bei "nächste Eröffnung" ist der echte Füllkurs unbekannt; hier dient
+// der heutige Schlusskurs als Schätzung. Ein Gap kann die Quote leicht verschieben.
+// -----------------------------------------------------------------------------
+estFill     = close + SLIPPAGE_TICKS * syminfo.mintick
+costPerUnit = estFill * (1 + COMMISSION_PCT / 100)
+budget      = strategy.equity * posPct / 100
+rawQty      = costPerUnit > 0 ? budget / costPerUnit : 0.0
+qty         = wholeUnits ? math.floor(rawQty) : rawQty
+
+// -----------------------------------------------------------------------------
+// Orders – pro Bar höchstens eine Aktion, Ausstieg hat Vorrang vor Einstieg
+// -----------------------------------------------------------------------------
+doEnter = inWindow and isFlat and entrySig and qty > 0
+doExit  = isLong and exitSig and not isEndBar
+
+if isEndBar and isLong
+    // Testende: offene Position schließen
+    strategy.close("Long", comment = "Testende")
+else if doExit
+    strategy.close("Long", comment = "Exit " + str.tostring(exitLen) + "T-Hoch")
+else if doEnter
+    strategy.entry("Long", strategy.long, qty = qty, comment = "Long " + str.tostring(entryLen) + "T-Tief")
+
+// Optionaler Stop-Loss (Standard: aus). Nach dem Einstieg wird der Stop vom
+// tatsächlichen Durchschnittskurs abgeleitet; auf dem Signal-Bar selbst vom
+// geschätzten Füllkurs, damit der Stop ab dem ersten Tag aktiv ist.
+if useSL and (isLong or doEnter)
+    basePrice = isLong ? strategy.position_avg_price : estFill
+    strategy.exit("Stop-Loss", from_entry = "Long", stop = basePrice * (1 - slPct / 100), comment = "Stop-Loss")
+
+// -----------------------------------------------------------------------------
+// Statistik je Bar (nur Testzeitraum)
+// Equity = Kapital + realisierter Gewinn + offener Gewinn (bewertet zum Schluss).
+// Drawdown hier auf Schlusskursbasis; der Strategie-Tester rechnet intrabar
+// und kann deshalb leicht abweichen.
+// -----------------------------------------------------------------------------
+var int   tStart     = na     // erster Bar im Testzeitraum
+var int   tEnd       = na     // letzter Bar im Testzeitraum
+var float eqEnd      = na     // Equity am Ende
+var float eqPeak     = na
+var float maxDDpct   = 0.0
+var float bhStart    = na     // Buy & Hold: Schlusskurs am Start
+var float bhEnd      = na     // Buy & Hold: Schlusskurs am Ende
+var float bhPeak     = na
+var float bhMaxDDpct = 0.0
+var int   barsWin    = 0      // Bars im Testzeitraum
+var int   barsLong   = 0      // Bars mit offener Long-Position
+
+if inStats
+    if na(tStart)
+        tStart  := time
+        bhStart := close
+    tEnd  := time
+    bhEnd := close
+    eqEnd := strategy.equity
+    eqPeak := na(eqPeak) ? strategy.equity : math.max(eqPeak, strategy.equity)
+    if eqPeak > 0
+        maxDDpct := math.max(maxDDpct, (eqPeak - strategy.equity) / eqPeak * 100)
+    bhPeak := na(bhPeak) ? close : math.max(bhPeak, close)
+    if bhPeak > 0
+        bhMaxDDpct := math.max(bhMaxDDpct, (bhPeak - close) / bhPeak * 100)
+    barsWin += 1
+    if isLong
+        barsLong += 1
+
+// Ein Bar nach dem Enddatum: Equity nach dem realisierten Schlussverkauf übernehmen
+// (die Order vom End-Bar ist erst jetzt in strategy.equity enthalten)
+if not inStats and inStats[1]
+    eqEnd := strategy.equity
+
+// -----------------------------------------------------------------------------
+// Anzeige im Chart
+// -----------------------------------------------------------------------------
+plot(smaVal, "SMA Trendfilter", color = color.new(color.orange, 0), linewidth = 2)
+plot(showLevels ? entryLevel : na, "Einstiegsschwelle (tiefster Schluss der Vortage)", color = color.new(color.green, 50), linewidth = 1)
+plot(showLevels ? exitLevel  : na, "Ausstiegsschwelle (höchster Schluss der Vortage)", color = color.new(color.red, 50), linewidth = 1)
+
+// Signal-Bars (die Pfeile des Strategie-Testers zeigen zusätzlich die echten Füllungen)
+plotshape(doEnter, title = "Einstiegssignal", style = shape.triangleup, location = location.belowbar,
+     color = color.new(color.green, 0), size = size.small, text = "Long", textcolor = color.new(color.green, 0))
+plotshape(doExit, title = "Ausstiegssignal", style = shape.triangledown, location = location.abovebar,
+     color = color.new(color.red, 0), size = size.small, text = "Exit", textcolor = color.new(color.red, 0))
+
+// Bereich außerhalb des Testzeitraums leicht grau hinterlegen
+bgcolor(inStats ? na : color.new(color.gray, 90), title = "Außerhalb Testzeitraum")
+
+// -----------------------------------------------------------------------------
+// Hilfsfunktionen
+// -----------------------------------------------------------------------------
+f_pct(float v) =>
+    na(v) ? "–" : str.tostring(v, "#.##") + " %"
+
+f_cagr(float startVal, float endVal, float yrs) =>
+    na(startVal) or na(endVal) or na(yrs) or yrs <= 0 or startVal <= 0 or endVal <= 0 ? na : (math.pow(endVal / startVal, 1 / yrs) - 1) * 100
+
+f_date(int t) =>
+    na(t) ? "–" : str.format_time(t, "dd.MM.yyyy")
+
+// -----------------------------------------------------------------------------
+// Warnhinweis, wenn der Zeitrahmen nicht 1 Tag ist
+// -----------------------------------------------------------------------------
+var table warn = table.new(position.top_center, 1, 1)
+if barstate.islast and not (timeframe.isdaily and timeframe.multiplier == 1)
+    table.cell(warn, 0, 0, "⚠ Double 7s ist für den Tageschart (1D) definiert – aktueller Zeitrahmen: " + timeframe.period,
+         text_color = color.white, bgcolor = color.new(color.red, 0), text_size = size.normal)
+
+// -----------------------------------------------------------------------------
+// Statistik-Tabelle (nur am letzten Bar berechnet)
+// -----------------------------------------------------------------------------
+var table t = table.new(position.top_right, 3, 15, bgcolor = color.new(color.white, 5),
+     frame_color = color.gray, frame_width = 1, border_color = color.new(color.gray, 70), border_width = 1)
+
+f_cell(int col, int row, string txt, color txtCol = color.black, color bgc = na, string halign = text.align_left) =>
+    table.cell(t, col, row, txt, text_color = txtCol, text_size = size.small, bgcolor = bgc, text_halign = halign)
+
+if barstate.islast and showTable
+    // --- Trades auswerten (Schleife nur, wenn Trades vorhanden: Pine zählt sonst rückwärts!)
+    int   nTrades    = strategy.closedtrades
+    int   nWins      = 0
+    int   nLoss      = 0
+    float sumWinPct  = 0.0
+    float sumLossPct = 0.0
+    if nTrades > 0
+        for i = 0 to nTrades - 1
+            float p    = strategy.closedtrades.profit(i)                                    // Netto inkl. Gebühren
+            float base = strategy.closedtrades.entry_price(i) * strategy.closedtrades.size(i)  // eingesetztes Kapital
+            float rPct = base != 0 ? p / base * 100 : 0.0
+            if p > 0
+                nWins      += 1
+                sumWinPct  += rPct
+            else if p < 0
+                nLoss      += 1
+                sumLossPct += rPct
+
+    // --- Kennzahlen mit Division-durch-null-Schutz
+    float winRate = nTrades > 0 ? nWins * 100.0 / nTrades : na
+    float avgWin  = nWins > 0 ? sumWinPct / nWins : na
+    float avgLoss = nLoss > 0 ? sumLossPct / nLoss : na
+    float grossP  = strategy.grossprofit
+    float grossL  = strategy.grossloss
+    string pfText = grossL > 0 ? str.tostring(grossP / grossL, "#.##") : (grossP > 0 ? "∞ (kein Verlust)" : "–")
+
+    float msYear  = 365.25 * 24 * 60 * 60 * 1000
+    float years   = na(tStart) or na(tEnd) ? na : (tEnd - tStart) / msYear
+    float netRet  = na(eqEnd) ? na : (eqEnd / strategy.initial_capital - 1) * 100
+    float cagr    = f_cagr(strategy.initial_capital, eqEnd, years)
+    float timeIn  = barsWin > 0 ? barsLong * 100.0 / barsWin : na
+
+    float bhRet   = na(bhStart) or na(bhEnd) or bhStart <= 0 ? na : (bhEnd / bhStart - 1) * 100
+    float bhCagr  = f_cagr(bhStart, bhEnd, years)
+
+    bool  openPos = strategy.opentrades > 0
+
+    string note = ""
+    if not datesOk
+        note := "Startdatum muss vor dem Enddatum liegen!"
+    else if na(tStart)
+        note := "Kein Bar im Testzeitraum (Daten/SMA-Länge prüfen)."
+    else if openPos
+        note := "Position am letzten Bar offen – Rendite enthält unrealisierten Gewinn zum Schlusskurs."
+    else if inStats
+        note := "Enddatum noch nicht erreicht – Werte bis zum letzten Bar."
+    else
+        note := "Testzeitraum abgeschlossen, Position am Enddatum geschlossen."
+
+    color hdrBg = color.new(color.blue, 80)
+
+    // --- Kopf
+    f_cell(0, 0, "Double 7s – Test", color.black, hdrBg)
+    f_cell(1, 0, "Strategie",        color.black, hdrBg, text.align_right)
+    f_cell(2, 0, "Buy & Hold",       color.black, hdrBg, text.align_right)
+
+    f_cell(0, 1, "Zeitraum")
+    f_cell(1, 1, f_date(tStart) + " – " + f_date(tEnd), color.black, na, text.align_right)
+    f_cell(2, 1, na(years) ? "–" : str.tostring(years, "#.##") + " Jahre", color.black, na, text.align_right)
+
+    f_cell(0, 2, "Anzahl Trades")
+    f_cell(1, 2, str.tostring(nTrades), color.black, na, text.align_right)
+    f_cell(2, 2, "1", color.black, na, text.align_right)
+
+    f_cell(0, 3, "Trefferquote")
+    f_cell(1, 3, f_pct(winRate), color.black, na, text.align_right)
+    f_cell(2, 3, "–", color.black, na, text.align_right)
+
+    f_cell(0, 4, "Ø Gewinn-Trade (netto)")
+    f_cell(1, 4, f_pct(avgWin), color.black, na, text.align_right)
+    f_cell(2, 4, "–", color.black, na, text.align_right)
+
+    f_cell(0, 5, "Ø Verlust-Trade (netto)")
+    f_cell(1, 5, f_pct(avgLoss), color.black, na, text.align_right)
+    f_cell(2, 5, "–", color.black, na, text.align_right)
+
+    f_cell(0, 6, "Profitfaktor")
+    f_cell(1, 6, pfText, color.black, na, text.align_right)
+    f_cell(2, 6, "–", color.black, na, text.align_right)
+
+    f_cell(0, 7, "Nettorendite")
+    f_cell(1, 7, f_pct(netRet), color.black, na, text.align_right)
+    f_cell(2, 7, f_pct(bhRet), color.black, na, text.align_right)
+
+    f_cell(0, 8, "CAGR")
+    f_cell(1, 8, f_pct(cagr), color.black, na, text.align_right)
+    f_cell(2, 8, f_pct(bhCagr), color.black, na, text.align_right)
+
+    f_cell(0, 9, "Max. Drawdown (Schlusskurse)")
+    f_cell(1, 9, f_pct(maxDDpct), color.black, na, text.align_right)
+    f_cell(2, 9, f_pct(bhMaxDDpct), color.black, na, text.align_right)
+
+    f_cell(0, 10, "Zeit im Markt")
+    f_cell(1, 10, f_pct(timeIn), color.black, na, text.align_right)
+    f_cell(2, 10, "100 %", color.black, na, text.align_right)
+
+    f_cell(0, 11, "Offene Position am Ende")
+    f_cell(1, 11, openPos ? "ja" : "nein", color.black, na, text.align_right)
+    f_cell(2, 11, "–", color.black, na, text.align_right)
+
+    f_cell(0, 12, "Gebühren / Slippage")
+    f_cell(1, 12, str.tostring(COMMISSION_PCT, "#.##") + " % / " + str.tostring(SLIPPAGE_TICKS) + " Ticks", color.black, na, text.align_right)
+    f_cell(2, 12, "ohne", color.black, na, text.align_right)
+
+    f_cell(0, 13, "Hinweis")
+    f_cell(1, 13, note, color.new(color.gray, 0))
+    f_cell(2, 13, "", color.black)
